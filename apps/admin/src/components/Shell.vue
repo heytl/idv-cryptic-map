@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   NButton,
   NAlert,
+  NDrawer,
+  NDrawerContent,
   NEmpty,
   NLayout,
   NLayoutContent,
@@ -11,7 +13,7 @@ import {
   NMenu,
   NSpace,
   NSpin,
-  NTag,
+  useDialog,
   useMessage,
   type MenuOption,
 } from "naive-ui";
@@ -23,12 +25,6 @@ const V2Workspace = defineAsyncComponent(() => import("./V2Workspace.vue"));
 const GameMapManager = defineAsyncComponent(() => import("./GameMapManager.vue"));
 const StatsView = defineAsyncComponent(() => import("./StatsView.vue"));
 const BackupsView = defineAsyncComponent(() => import("./BackupsView.vue"));
-const shortLabels: Record<string, string> = {
-  layouts: "布局",
-  maps: "地图",
-  statistics: "统计",
-  backups: "备份",
-};
 
 const sections = [
   { label: "布局管理", key: "layouts" },
@@ -42,18 +38,48 @@ const viewFromHash = () => {
 };
 const view = ref(viewFromHash());
 const narrow = useIsNarrow();
+const drawerOpen = ref(false);
+watch(narrow, (isNarrow) => {
+  if (!isNarrow) drawerOpen.value = false;
+});
 const message = useMessage();
+const dialog = useDialog();
 const keyLogin = ref(false);
 const sessionExpired = ref(false);
+let bypassUnloadGuard = false;
 function onSessionExpired(): void { keyLogin.value = true; sessionExpired.value = true; }
-async function logout(): Promise<void> {
-  if (storeV2.dirty && !window.confirm('有未保存的修改，确定退出登录吗？')) return;
+async function performLogout(): Promise<void> {
   try {
     const response = await fetch('/auth/logout', { method: 'POST' });
     if (!response.ok) throw new Error('退出失败');
+    bypassUnloadGuard = true;
     window.location.replace('/admin/login');
-  } catch { message.error('退出登录失败，请稍后重试'); }
+  } catch {
+    bypassUnloadGuard = false;
+    message.error('退出登录失败，请稍后重试');
+  }
 }
+function logout(): void {
+  if (!storeV2.dirty) {
+    void performLogout();
+    return;
+  }
+  dialog.warning({
+    title: '退出登录',
+    content: '当前工作台还有未保存的修改，退出登录将丢失这些改动。确定退出吗？',
+    positiveText: '仍要退出',
+    negativeText: '继续编辑',
+    positiveButtonProps: { type: 'error' },
+    onPositiveClick: () => performLogout(),
+  });
+}
+function logoutFromDrawer(): void {
+  drawerOpen.value = false;
+  logout();
+}
+const saveStatusText = computed(() =>
+  storeV2.restoring ? "正在恢复" : storeV2.saving ? "正在保存" : storeV2.dirty ? "有未保存修改" : "已保存",
+);
 const dataStatus = computed(() =>
   storeV2.fatal
     ? "读取失败"
@@ -68,7 +94,7 @@ const title = computed(
 );
 const description = computed(() => {
   const copy: Record<string, string> = {
-    layouts: "整理地图布局、入口图片与发布状态。",
+    layouts: "整理地图布局、入口图与发布状态，保存修改后即时更新正式手册。",
     maps: "管理地图目录、标识和前台可见状态。",
     statistics: "查看正式主站的访问趋势与分布。",
     backups: "浏览历史版本，并在需要时恢复内容。",
@@ -78,28 +104,57 @@ const description = computed(() => {
 const menuOptions = computed<MenuOption[]>(() =>
   sections.map((item) => ({
     ...item,
-    label: narrow.value
-      ? (shortLabels[item.key] ?? item.label)
-      : item.label,
+    disabled: storeV2.restoring && item.key !== view.value,
   })),
 );
 
 function selectView(key: string): void {
+  if (storeV2.restoring) return;
   view.value = key;
+  drawerOpen.value = false;
   if (window.location.hash !== `#${key}`)
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${key}`);
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
-  if (!storeV2.dirty) return;
+  if (bypassUnloadGuard || (!storeV2.dirty && !storeV2.restoring)) return;
   event.preventDefault();
   event.returnValue = "";
 }
 
 async function save(): Promise<void> {
+  if (storeV2.saving || storeV2.restoring) return;
   const error = await saveV2();
   if (error) message.error(error, { duration: 10000, closable: true });
   else message.success(`内容已保存（v${storeV2.version}）`);
+}
+
+function hasOpenModal(): boolean {
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '.n-modal-container .n-modal, [role="dialog"]',
+  );
+  return Array.from(candidates).some(
+    (el) =>
+      el.getClientRects().length > 0 &&
+      !el.closest(".fade-in-scale-up-transition-leave-active") &&
+      getComputedStyle(el).display !== "none" &&
+      getComputedStyle(el).visibility !== "hidden",
+  );
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
+  event.preventDefault();
+  if (!storeV2.loaded || storeV2.saving || storeV2.restoring) return;
+  if (hasOpenModal()) {
+    message.info("请先点击弹窗底部的“应用”或“确定”，再按 Ctrl+S 保存修改");
+    return;
+  }
+  if (!storeV2.dirty) {
+    message.info("当前内容已保存，暂无新的修改");
+    return;
+  }
+  void save();
 }
 
 onMounted(() => {
@@ -107,62 +162,111 @@ onMounted(() => {
   window.addEventListener('admin-session-expired', onSessionExpired);
   if (!storeV2.loaded && !storeV2.loading) void loadV2();
   window.addEventListener("beforeunload", onBeforeUnload);
+  window.addEventListener("keydown", onKeydown);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", onBeforeUnload);
+  window.removeEventListener("keydown", onKeydown);
   window.removeEventListener('admin-session-expired', onSessionExpired);
 });
 </script>
 
 <template>
   <n-layout has-sider class="admin-layout">
-    <n-layout-sider v-if="!narrow" bordered :width="232" :native-scrollbar="false" class="admin-sidebar">
+    <n-layout-sider v-if="!narrow" bordered :width="236" :native-scrollbar="false" content-style="display: flex; flex-direction: column; min-height: 100dvh;" class="admin-sidebar">
       <div class="brand-lockup">
-        <div class="brand-mark" aria-hidden="true">CM</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="brand-mark-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 18 21H6.5A1.5 1.5 0 0 1 5 19.5v-15Z" />
+            <path d="M8.5 3v18" opacity="0.55" />
+            <path d="M14 8.5 15.1 11.4 18 12.5 15.1 13.6 14 16.5 12.9 13.6 10 12.5 12.9 11.4Z" />
+          </svg>
+        </div>
         <div>
           <strong>加页手记</strong>
           <span>内容工作台</span>
         </div>
       </div>
-      <div class="sidebar-caption">工作区</div>
       <n-menu :value="view" :options="menuOptions" @update:value="selectView" />
       <div class="sidebar-footer">
         <span class="status-light" :class="{ error: !!storeV2.fatal, loading: storeV2.loading }" aria-hidden="true"></span>
         <span>{{ dataStatus }}</span>
-        <small>配置 · {{ storeV2.version }}</small>
+        <small>当前版本 v{{ storeV2.version }}</small>
       </div>
     </n-layout-sider>
 
     <n-layout class="admin-main-layout">
       <n-layout-header bordered class="admin-topbar">
         <div class="topbar-heading">
-          <div class="mobile-brand" v-if="narrow">
-            <div class="brand-mark" aria-hidden="true">CM</div>
-            <strong>加页手记</strong>
+          <div class="topbar-title-row">
+            <n-button
+              v-if="narrow"
+              quaternary
+              class="mobile-menu-trigger"
+              aria-label="打开导航菜单"
+              :aria-expanded="drawerOpen"
+              @click="drawerOpen = true"
+            >
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 6.5h16M4 12h16M4 17.5h16" />
+              </svg>
+            </n-button>
+            <h1>{{ title }}</h1>
+            <span v-if="narrow && (storeV2.dirty || storeV2.saving || storeV2.restoring)" class="status-light mobile-save-dot" :class="{ dirty: storeV2.dirty }" :title="saveStatusText" aria-hidden="true"></span>
+            <span v-if="narrow" class="sr-only" role="status" aria-live="polite">
+              <span>{{ saveStatusText }}</span>
+              <span>· v{{ storeV2.version }}</span>
+            </span>
           </div>
-          <h1>{{ title }}</h1>
           <p>{{ description }}</p>
         </div>
-        <n-space class="topbar-actions" align="center" :size="12">
-          <n-button v-if="keyLogin" quaternary @click="logout">退出登录</n-button>
-          <div class="save-state" role="status" aria-live="polite">
+        <n-space class="topbar-actions" align="center" :size="14">
+          <n-button v-if="keyLogin && !narrow" quaternary :disabled="storeV2.restoring" @click="logout">退出登录</n-button>
+          <div v-if="!narrow" class="save-state" role="status" aria-live="polite">
             <span class="status-light" :class="{ dirty: storeV2.dirty }" aria-hidden="true"></span>
-            <span>{{ storeV2.saving ? "正在保存" : storeV2.dirty ? "有未保存修改" : "已保存" }}</span>
+            <span>{{ saveStatusText }}</span>
+            <span class="save-version">· v{{ storeV2.version }}</span>
           </div>
-          <n-tag size="small" :bordered="false" class="version-tag">v{{ storeV2.version }}</n-tag>
-          <n-button type="primary" :loading="storeV2.saving" :disabled="!storeV2.dirty" @click="save">
+          <n-button type="primary" :loading="storeV2.saving" :disabled="!storeV2.dirty || storeV2.restoring" @click="save">
             保存修改
           </n-button>
         </n-space>
-        <n-menu
-          v-if="narrow"
-          class="mobile-nav"
-          :value="view"
-          :options="menuOptions"
-          mode="horizontal"
-          @update:value="selectView"
-        />
       </n-layout-header>
+
+      <n-drawer v-if="narrow" v-model:show="drawerOpen" placement="left" :width="272" aria-label="工作台导航" class="mobile-nav-drawer">
+        <n-drawer-content :native-scrollbar="false" body-content-style="padding: 0; display: flex; flex-direction: column; min-height: 100%;">
+          <div class="drawer-brand-row">
+            <div class="brand-lockup drawer-brand-lockup">
+              <div class="brand-mark" aria-hidden="true">
+                <svg class="brand-mark-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 18 21H6.5A1.5 1.5 0 0 1 5 19.5v-15Z" />
+                  <path d="M8.5 3v18" opacity="0.55" />
+                  <path d="M14 8.5 15.1 11.4 18 12.5 15.1 13.6 14 16.5 12.9 13.6 10 12.5 12.9 11.4Z" />
+                </svg>
+              </div>
+              <div>
+                <strong>加页手记</strong>
+                <span>内容工作台</span>
+              </div>
+            </div>
+            <n-button quaternary size="small" class="drawer-close-btn" aria-label="关闭导航菜单" @click="drawerOpen = false">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </n-button>
+          </div>
+          <n-menu class="drawer-menu" :value="view" :options="menuOptions" @update:value="selectView" />
+          <div class="sidebar-footer drawer-footer">
+            <span class="status-light" :class="{ error: !!storeV2.fatal, loading: storeV2.loading }" aria-hidden="true"></span>
+            <span>{{ dataStatus }}</span>
+            <small>当前版本 v{{ storeV2.version }}</small>
+            <small class="drawer-updated">更新于 {{ formatUpdatedAt(storeV2.updatedAt) }}</small>
+            <n-button v-if="keyLogin" secondary block class="drawer-logout-btn" :disabled="storeV2.restoring" @click="logoutFromDrawer">
+              退出登录
+            </n-button>
+          </div>
+        </n-drawer-content>
+      </n-drawer>
 
       <n-layout-content class="admin-content" :native-scrollbar="false">
         <div class="content-inner">

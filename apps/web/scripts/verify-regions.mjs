@@ -185,7 +185,21 @@ try {
   await page.getByRole('button', { name: '裁剪', exact: true }).first().click();
   await page.getByRole('button', { name: '当前图片', exact: true }).click();
   await coordinates({ x: 10, y: 20, width: 350, height: 350 });
-  await button('确认此区域').click(); await button('完成').click();
+  await button('确认此区域').click();
+  // Arrow keys on toolbar buttons must not alter the selection or clear confirmation; stage still supports arrows + Ctrl+Z.
+  const confirmedEntry = await rectValues();
+  await button('完成').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await button('完成').isDisabled(), false);
+  assert.deepEqual(await rectValues(), confirmedEntry);
+  await editor.locator('.region-stage').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal((await rectValues()).x, confirmedEntry.x + 1);
+  assert.equal(await button('完成').isDisabled(), true);
+  await editor.press('Control+z');
+  assert.deepEqual(await rectValues(), confirmedEntry);
+  await button('确认此区域').click();
+  await button('完成').click();
   await editor.waitFor({ state: 'detached' }); await saveLayout();
   config = await (await fetch(`${base}/api/admin/v4/maps`)).json(); saved = config.layouts.find(l => l.id === id);
   const entry = saved.entrances[0];

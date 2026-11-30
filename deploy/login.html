@@ -1,18 +1,219 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>登录 · 加页手记</title>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>登录 · 加页手记</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101722;color:#eaf0fa;font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100svh;display:grid;place-items:center;padding:32px 20px}main{width:100%;max-width:420px}.brand{display:flex;align-items:center;gap:12px;margin-bottom:44px;color:#b7c3d6;font-size:14px}.mark{display:grid;place-items:center;width:42px;height:42px;border:1px solid #3d5277;border-radius:12px;color:#a7baff;font-size:15px;font-weight:700}h1{font-size:30px;line-height:1.3;margin:0 0 12px;letter-spacing:-.5px}.intro{color:#b7c3d6;margin:0 0 32px}label{display:block;font-size:14px;font-weight:600;margin-bottom:10px}.field{position:relative}input{width:100%;min-height:52px;padding:12px 68px 12px 14px;background:#182232;color:#eaf0fa;border:1px solid #40516a;border-radius:8px;font:inherit}input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #a7baff;outline-offset:3px}input[aria-invalid=true]{border-color:#ff9f9f}.reveal{position:absolute;right:4px;top:4px;height:44px;min-width:58px;background:transparent;color:#b7c3d6;border:0;border-radius:4px;font:inherit;font-size:14px;cursor:pointer}.error{color:#ffb5b5;font-size:14px;min-height:24px;margin:10px 0 18px}.submit{width:100%;min-height:50px;background:#6b8cff;color:#091126;border:0;border-radius:8px;font:inherit;font-weight:650;cursor:pointer}.submit:hover{background:#86a0ff}.submit:disabled{opacity:.65;cursor:wait}form{margin-bottom:32px}a{color:#b7c3d6;text-decoration:underline;text-underline-offset:4px;font-size:14px}footer{border-top:1px solid #2d3a4f;padding-top:22px} @media(max-width:480px){.brand{margin-bottom:36px}h1{font-size:28px}}
-</style><style>
-.field-label{margin-top:18px}input[readonly]{color:#b7c3d6;background:#141e2c;padding-right:14px}.remember{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;color:#b7c3d6;cursor:pointer;font-weight:400;margin:0 0 12px;width:fit-content}.remember input{width:18px;height:18px;min-height:0;padding:0;margin:0;accent-color:#6b8cff;flex-shrink:0}.brand{margin-bottom:32px}.intro{margin-bottom:24px}
-</style></head>
-<body><main><div class="brand"><span class="mark" aria-hidden="true">CM</span><span>加页手记 / 内容工作台</span></div><h1>登录工作台</h1><p class="intro">输入管理密钥，继续管理地图内容。</p>
-<form id="login" action="/auth/login" method="post" autocomplete="on"><label for="username">管理员账号</label><input id="username" name="username" type="text" autocomplete="username" value="admin" readonly><label class="field-label" for="password">管理密钥</label><div class="field"><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024" aria-describedby="error"><button class="reveal" type="button" aria-label="显示密钥" aria-pressed="false">显示</button></div><p class="error" id="error" role="alert" aria-live="polite">__ERROR__</p><label class="remember" for="remember"><input id="remember" name="remember" type="checkbox" __REMEMBER__>记住密码</label><button class="submit" type="submit">登录</button></form><footer><a href="/">返回地图首页</a></footer></main>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100svh;
+    display: grid;
+    place-items: center;
+    padding: 32px 20px;
+    background-color: #0e1013;
+    background-image: radial-gradient(ellipse 68% 42% at 50% 0%, rgba(207, 167, 98, 0.09), transparent 72%);
+    color: #f0ece3;
+    font: 14px/1.6 Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main {
+    width: 100%;
+    max-width: 440px;
+    padding: 36px 32px 30px;
+    background: #161a20;
+    border: 1px solid #282e38;
+    border-radius: 16px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 28px;
+    color: #bab3a5;
+    font-size: 14px;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    flex: 0 0 auto;
+    border: 1px solid rgba(207, 167, 98, 0.34);
+    border-radius: 10px;
+    background: linear-gradient(155deg, rgba(207, 167, 98, 0.17), rgba(207, 167, 98, 0.04));
+    color: #dfbc7c;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 26px;
+    font-weight: 680;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: #f0ece3;
+  }
+  .intro {
+    margin: 0 0 26px;
+    color: #bab3a5;
+    font-size: 14px;
+  }
+  label {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #f0ece3;
+  }
+  .field-label { margin-top: 18px; }
+  .field { position: relative; }
+  input {
+    width: 100%;
+    min-height: 48px;
+    padding: 11px 68px 11px 14px;
+    background: #111419;
+    color: #f0ece3;
+    border: 1px solid #343d4b;
+    border-radius: 9px;
+    font: inherit;
+    font-size: 15px;
+    transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  input[readonly] {
+    color: #968f82;
+    background: #13171d;
+    padding-right: 14px;
+  }
+  input:focus-visible {
+    outline: none;
+    border-color: #cfa762;
+    box-shadow: 0 0 0 3px rgba(207, 167, 98, 0.18);
+  }
+  button:focus-visible, a:focus-visible, .remember input:focus-visible {
+    outline: 2px solid #cfa762;
+    outline-offset: 2px;
+  }
+  input[aria-invalid=true] { border-color: #e06c65; }
+  .reveal {
+    position: absolute;
+    right: 4px;
+    top: 3px;
+    height: 42px;
+    min-width: 56px;
+    background: transparent;
+    color: #bab3a5;
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .reveal:hover { color: #f0ece3; }
+  .error {
+    color: #f0958f;
+    font-size: 14px;
+    min-height: 22px;
+    margin: 10px 0 14px;
+  }
+  .remember {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    width: fit-content;
+    margin: 0 0 14px;
+    font-size: 14px;
+    font-weight: 400;
+    color: #bab3a5;
+    cursor: pointer;
+  }
+  .remember input {
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    accent-color: #cfa762;
+    flex-shrink: 0;
+  }
+  .submit {
+    width: 100%;
+    min-height: 48px;
+    background: #cfa762;
+    color: #14110b;
+    border: 0;
+    border-radius: 9px;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .submit:hover { background: #dfbc7c; }
+  .submit:disabled { opacity: .65; cursor: wait; }
+  form { margin-bottom: 24px; }
+  a {
+    color: #bab3a5;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    font-size: 14px;
+    transition: color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  a:hover { color: #dfbc7c; }
+  footer {
+    border-top: 1px solid #262c36;
+    padding-top: 18px;
+  }
+  @media (max-width: 480px) {
+    body { padding: 20px 14px; }
+    main { padding: 28px 20px 24px; }
+    .brand { margin-bottom: 24px; }
+    h1 { font-size: 24px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: .01ms !important; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H18a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 18 21H6.5A1.5 1.5 0 0 1 5 19.5v-15Z" />
+        <path d="M8.5 3v18" opacity="0.55" />
+        <path d="M14 8.5 15.1 11.4 18 12.5 15.1 13.6 14 16.5 12.9 13.6 10 12.5 12.9 11.4Z" />
+      </svg>
+    </span>
+    <span>加页手记 · 内容工作台</span>
+  </div>
+  <h1>登录工作台</h1>
+  <p class="intro">输入管理密钥，继续管理地图内容。</p>
+  <form id="login" action="/auth/login" method="post" autocomplete="on">
+    <label for="username">管理员账号</label>
+    <input id="username" name="username" type="text" autocomplete="username" value="admin" readonly>
+    <label class="field-label" for="password">管理密钥</label>
+    <div class="field">
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus maxlength="1024" aria-describedby="error">
+      <button class="reveal" type="button" aria-label="显示密钥" aria-pressed="false">显示</button>
+    </div>
+    <p class="error" id="error" role="alert" aria-live="polite">__ERROR__</p>
+    <label class="remember" for="remember"><input id="remember" name="remember" type="checkbox" __REMEMBER__>30 天内保持登录</label>
+    <button class="submit" type="submit">登录</button>
+  </form>
+  <footer><a href="/">返回地图首页</a></footer>
+</main>
 <script nonce="__NONCE__">
 const form=document.querySelector('#login'),key=document.querySelector('#password'),error=document.querySelector('#error'),submit=document.querySelector('.submit'),reveal=document.querySelector('.reveal');
+if(error.textContent.trim()){key.setAttribute('aria-invalid','true');}
 reveal.addEventListener('click',()=>{const show=key.type==='password';key.type=show?'text':'password';reveal.textContent=show?'隐藏':'显示';reveal.setAttribute('aria-label',show?'隐藏密钥':'显示密钥');reveal.setAttribute('aria-pressed',String(show))});
 key.addEventListener('input',()=>{error.textContent='';key.removeAttribute('aria-invalid')});
 // Native submission and server redirect let password managers observe a successful login.
 form.addEventListener('submit',()=>{key.type='password';submit.disabled=true;submit.textContent='正在登录…'});
 window.addEventListener('pageshow',()=>{submit.disabled=false;submit.textContent='登录'});
-</script></body></html>
+</script>
+</body>
+</html>

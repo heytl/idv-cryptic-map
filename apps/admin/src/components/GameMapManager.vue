@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { NAlert, NButton, NCard, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NPageHeader, NSelect, NSpace, NSwitch, NTable, NTabPane, NTabs, NTag, useDialog, useMessage } from 'naive-ui';
-import { definitionReferences, purgeGameMap, type Definition, type EntranceFilter, type GameMap, type FloorDefinition, type MapDifficulty, type MapConfigV3 } from '@idv-map/shared/dynamic';
+import { definitionReferences, formatUpdatedAt, purgeGameMap, type Definition, type EntranceFilter, type GameMap, type FloorDefinition, type MapDifficulty, type MapConfigV3 } from '@idv-map/shared/dynamic';
 import { storeV2, markDirtyV2, saveImmediateV2 } from '../store-v2';
+import { useIsNarrow } from '../ui';
 import DictionaryManager from './DictionaryManager.vue';
 
 const message = useMessage(), dialog = useDialog();
+const narrow = useIsNarrow();
 const section = ref('maps'), search = ref(''), selectedId = ref(''), selectedMode = ref('');
 const mapDraft = ref<GameMap | null>(null), newMap = ref(false), mapError = ref('');
 const floorDraft = ref<FloorDefinition | null>(null), newFloor = ref(false), floorError = ref('');
@@ -123,7 +125,7 @@ function removeFloor(floor: FloorDefinition) {
   };
   if (!unused()) return;
   dialog.warning({
-    title: '删除楼层', content: `确定删除「${floor.name}」？保存地图后生效。`,
+    title: '删除楼层', content: `确定删除「${floor.name}」？点击「保存修改」后生效。`,
     positiveText: '删除', negativeText: '取消', positiveButtonProps: { type: 'error' },
     onPositiveClick() {
       if (!unused()) return false;
@@ -151,7 +153,9 @@ const readyCounts = computed(() => {
 function setDefault(id: string) { if (difficulty.value) { difficulty.value.entranceRules.enabled = [id, ...difficulty.value.entranceRules.enabled.filter(t => t !== id)]; markDirtyV2(); } }
 function editFilter(type: string) {
   if (!selected.value || !difficulty.value) return;
-  filterDraft.value = { mapId: selected.value.id, mode: difficulty.value.difficultyId, type, filter: JSON.parse(JSON.stringify(difficulty.value.entranceFilters?.[type] ?? { filterLabel: '', filterOptions: [] })) };
+  const copied = JSON.parse(JSON.stringify(difficulty.value.entranceFilters?.[type] ?? { filterLabel: '', filterOptions: [] })) as EntranceFilter;
+  copied.filterOptions.sort((a, b) => a.sort - b.sort);
+  filterDraft.value = { mapId: selected.value.id, mode: difficulty.value.difficultyId, type, filter: copied };
   filterError.value = '';
 }
 function filterUsage(id: string) {
@@ -171,7 +175,7 @@ function removeFilterOption(option: Definition) {
     return !count;
   };
   if (!unused()) return;
-  dialog.warning({ title: '删除分类值', content: `确定删除「${option.name.trim() || '新分类值'}」？保存地图后生效。`, positiveText: '删除', negativeText: '取消', positiveButtonProps: { type: 'error' }, onPositiveClick() {
+  dialog.warning({ title: '删除分类值', content: `确定删除「${option.name.trim() || '新分类值'}」？点击「保存修改」后生效。`, positiveText: '删除', negativeText: '取消', positiveButtonProps: { type: 'error' }, onPositiveClick() {
     if (filterDraft.value !== draft || storeV2.saving || !unused()) return false;
     const original = storeV2.gameMaps.find(m => m.id === draft.mapId)?.difficulties.find(d => d.difficultyId === draft.mode)?.entranceFilters?.[draft.type]?.filterOptions.find(o => o.id === option.id);
     if (!original) draft.filter.filterOptions = draft.filter.filterOptions.filter(o => o.id !== option.id);
@@ -187,7 +191,12 @@ function commitFilter() {
   const filter = draft.filter;
   if ((filter.filterOptions.length && !filter.filterLabel.trim()) || filter.filterOptions.some(o => !o.name.trim() || !Number.isFinite(o.sort))) { filterError.value = '请填写分类类型、值和有效排序'; return; }
   d.entranceFilters ??= {};
-  d.entranceFilters[draft.type] = { filterLabel: filter.filterLabel.trim(), filterOptions: filter.filterOptions.map(o => ({ ...o, name: o.name.trim() })) };
+  d.entranceFilters[draft.type] = {
+    filterLabel: filter.filterLabel.trim(),
+    filterOptions: filter.filterOptions
+      .map(o => ({ ...o, name: o.name.trim() }))
+      .sort((a, b) => a.sort - b.sort),
+  };
   filterDraft.value = null;
   markDirtyV2();
 }
@@ -206,7 +215,7 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
               <n-button @click="editMap(selected)">编辑地图</n-button><n-button quaternary type="error" :disabled="storeV2.saving" @click="recycle(selected)">移入回收站</n-button>
             </n-space></template>
           </n-page-header>
-          <n-card :bordered="false" class="difficulty-panel">
+          <n-card :bordered="false" class="surface-card difficulty-panel">
             <n-tabs v-if="modes.length" v-model:value="selectedMode" type="card" :animated="false" class="difficulty-tabs" pane-style="padding:0">
               <n-tab-pane v-for="d in modes" :key="d.difficultyId" :name="d.difficultyId" :tab="modeName(d.difficultyId)" />
               <template #suffix><n-button size="small" type="primary" secondary @click="difficultyId = null; addingDifficulty = true">添加难度</n-button></template>
@@ -219,19 +228,55 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
               </div>
               <section class="map-config-section" aria-labelledby="floor-heading">
                 <header><h3 id="floor-heading">楼层</h3><n-button size="small" @click="editFloor()">新增楼层</n-button></header>
-                <div class="map-table-scroll"><n-table :bordered="false" class="floor-list">
+                <div v-if="narrow" class="mobile-card-list">
+                  <article class="mobile-entity-card">
+                    <div class="mobile-entity-head">
+                      <div><strong>全图</strong> <span class="muted">· 默认</span></div>
+                      <n-tag size="small" :bordered="false">始终显示</n-tag>
+                    </div>
+                  </article>
+                  <article v-for="f in floors" :key="f.id" class="mobile-entity-card">
+                    <div class="mobile-entity-head">
+                      <div><strong>{{ f.name }}</strong> <span class="num-cell muted">· 顺序 {{ f.sort }}</span></div>
+                      <n-tag size="small" :type="f.visible ? 'success' : 'default'" :bordered="false">{{ f.visible ? '显示' : '隐藏' }}</n-tag>
+                    </div>
+                    <div class="mobile-entity-actions">
+                      <n-button size="small" secondary :aria-label="`编辑楼层${f.name}`" @click="editFloor(f)">编辑</n-button>
+                      <span class="spacer"></span>
+                      <n-button size="small" quaternary type="error" :aria-label="`删除楼层${f.name}`" @click="removeFloor(f)">删除</n-button>
+                    </div>
+                  </article>
+                </div>
+                <div v-else class="map-table-scroll"><n-table :bordered="false" class="floor-list">
                   <thead><tr><th>名称</th><th>顺序</th><th>显示</th><th>操作</th></tr></thead>
                   <tbody>
-                    <tr><td>全图</td><td>默认</td><td><n-tag size="small" :bordered="false">始终显示</n-tag></td><td></td></tr>
-                    <tr v-for="f in floors" :key="f.id"><td>{{ f.name }}</td><td>{{ f.sort }}</td><td><n-tag size="small" :type="f.visible ? 'success' : 'default'" :bordered="false">{{ f.visible ? '显示' : '隐藏' }}</n-tag></td><td><n-space :wrap="false" :size="8"><n-button size="small" secondary :aria-label="`编辑楼层${f.name}`" @click="editFloor(f)">编辑</n-button><n-button size="small" quaternary type="error" :aria-label="`删除楼层${f.name}`" @click="removeFloor(f)">删除</n-button></n-space></td></tr>
+                    <tr><td>全图</td><td class="num-cell">默认</td><td><n-tag size="small" :bordered="false">始终显示</n-tag></td><td></td></tr>
+                    <tr v-for="f in floors" :key="f.id"><td>{{ f.name }}</td><td class="num-cell">{{ f.sort }}</td><td><n-tag size="small" :type="f.visible ? 'success' : 'default'" :bordered="false">{{ f.visible ? '显示' : '隐藏' }}</n-tag></td><td><n-space :wrap="false" :size="8"><n-button size="small" secondary :aria-label="`编辑楼层${f.name}`" @click="editFloor(f)">编辑</n-button><n-button size="small" quaternary type="error" :aria-label="`删除楼层${f.name}`" @click="removeFloor(f)">删除</n-button></n-space></td></tr>
                   </tbody>
                 </n-table></div>
               </section>
               <section class="map-config-section" aria-labelledby="entrance-heading">
                 <header><h3 id="entrance-heading">入口</h3></header>
-                <div class="map-table-scroll"><n-table :bordered="false" class="entrance-list">
+                <div v-if="narrow" class="mobile-card-list">
+                  <article v-for="e in entryDefinitions" :key="e.id" class="mobile-entity-card">
+                    <div class="mobile-entity-head">
+                      <strong>{{ e.name }}</strong>
+                      <span class="num-cell muted">可用布局 {{ readyCounts.get(e.id) ?? 0 }}</span>
+                    </div>
+                    <n-select role="combobox" :value="usage(difficulty,e.id)" :options="usages" :aria-label="`${e.name}使用方式`" @update:value="setUsage(difficulty!,e.id,$event)" />
+                    <div class="mobile-entity-actions mobile-entrance-footer">
+                      <span class="mobile-entrance-filter">{{
+                        difficulty.entranceFilters?.[e.id]?.filterLabel
+                          ? `${difficulty.entranceFilters[e.id].filterLabel}：${difficulty.entranceFilters[e.id].filterOptions.filter(o => !o.deletedAt && !o.archived).sort((a,b) => a.sort-b.sort).map(o => o.name).join('、') || '无'}`
+                          : '未配置分类'
+                      }}</span>
+                      <n-button size="small" secondary :aria-label="`配置${e.name}分类`" @click="editFilter(e.id)">配置</n-button>
+                    </div>
+                  </article>
+                </div>
+                <div v-else class="map-table-scroll"><n-table :bordered="false" class="entrance-list">
                   <thead><tr><th>入口</th><th>使用方式</th><th>分类类型</th><th>分类值</th><th>可用布局</th><th>操作</th></tr></thead>
-                  <tbody><tr v-for="e in entryDefinitions" :key="e.id"><td>{{ e.name }}</td><td><n-select role="combobox" :value="usage(difficulty,e.id)" :options="usages" :aria-label="`${e.name}使用方式`" @update:value="setUsage(difficulty!,e.id,$event)" /></td><td>{{ difficulty.entranceFilters?.[e.id]?.filterLabel || '—' }}</td><td>{{ difficulty.entranceFilters?.[e.id]?.filterOptions.filter(o => !o.deletedAt && !o.archived).sort((a,b) => a.sort-b.sort).map(o => o.name).join('、') || '—' }}</td><td>{{ readyCounts.get(e.id) ?? 0 }}</td><td><n-button size="small" secondary :aria-label="`配置${e.name}分类`" @click="editFilter(e.id)">配置</n-button></td></tr></tbody>
+                  <tbody><tr v-for="e in entryDefinitions" :key="e.id"><td>{{ e.name }}</td><td><n-select role="combobox" :value="usage(difficulty,e.id)" :options="usages" :aria-label="`${e.name}使用方式`" @update:value="setUsage(difficulty!,e.id,$event)" /></td><td>{{ difficulty.entranceFilters?.[e.id]?.filterLabel || '—' }}</td><td>{{ difficulty.entranceFilters?.[e.id]?.filterOptions.filter(o => !o.deletedAt && !o.archived).sort((a,b) => a.sort-b.sort).map(o => o.name).join('、') || '—' }}</td><td class="num-cell">{{ readyCounts.get(e.id) ?? 0 }}</td><td><n-button size="small" secondary :aria-label="`配置${e.name}分类`" @click="editFilter(e.id)">配置</n-button></td></tr></tbody>
                 </n-table></div>
                 <div v-if="difficulty.entranceRules.enabled.length > 1" class="default-entry"><label>默认入口</label><n-select role="combobox" :value="difficulty.entranceRules.enabled[0]" :options="difficulty.entranceRules.enabled.map(id => ({ value: id, label: storeV2.entranceTypes.find(e => e.id === id)?.name ?? id }))" aria-label="默认入口" @update:value="setDefault" /></div>
               </section>
@@ -239,15 +284,33 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
             <n-empty v-else description="添加难度开始配置" class="map-empty" />
           </n-card>
         </template>
-        <n-card v-else :bordered="false" class="map-list-panel">
+        <n-card v-else :bordered="false" class="surface-card map-list-panel">
           <template #header>地图</template>
-          <template #header-extra><n-space :size="12" align="center"><n-input v-model:value="search" clearable placeholder="搜索地图" :input-props="{ 'aria-label': '搜索地图' }" class="map-search" /><n-button type="primary" @click="editMap()">新增地图</n-button></n-space></template>
-          <div v-if="filteredMaps.length" class="map-table-scroll"><n-table :bordered="false" class="map-list-table">
+          <template #header-extra><n-space :size="12" align="center" class="map-header-tools"><n-input v-model:value="search" clearable placeholder="搜索地图" :input-props="{ 'aria-label': '搜索地图' }" class="map-search" /><n-button type="primary" @click="editMap()">新增地图</n-button></n-space></template>
+          <div v-if="filteredMaps.length && narrow" class="mobile-card-list">
+            <article v-for="m in filteredMaps" :key="m.id" class="mobile-entity-card">
+              <div class="mobile-entity-head">
+                <n-button text type="primary" class="mobile-entity-title" @click="openMap(m)">{{ m.name }}</n-button>
+                <n-tag size="small" :type="m.published ? 'success' : 'default'" :bordered="false">{{ m.published ? '已发布' : '草稿' }}</n-tag>
+              </div>
+              <div class="mobile-entity-meta">
+                <span>难度：{{ m.difficulties.filter(d => !d.deletedAt).sort((a,b) => a.sort-b.sort).map(d => modeName(d.difficultyId)).join(' · ') || '—' }}</span>
+                <span class="num-cell">布局：{{ layoutCounts.get(m.id) ?? 0 }}</span>
+              </div>
+              <div class="mobile-entity-actions">
+                <n-button size="small" secondary :aria-label="`配置地图${m.name}`" @click="openMap(m)">配置</n-button>
+                <n-button size="small" quaternary :aria-label="`编辑地图${m.name}`" @click="editMap(m)">编辑</n-button>
+                <span class="spacer"></span>
+                <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`回收地图${m.name}`" @click="recycle(m)">移入回收站</n-button>
+              </div>
+            </article>
+          </div>
+          <div v-else-if="filteredMaps.length" class="map-table-scroll"><n-table :bordered="false" class="map-list-table">
             <thead><tr><th>地图</th><th>已关联难度</th><th>布局</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr v-for="m in filteredMaps" :key="m.id">
               <td><n-button text type="primary" @click="openMap(m)">{{ m.name }}</n-button></td>
-              <td><n-space :size="6"><n-tag v-for="d in m.difficulties.filter(d => !d.deletedAt).sort((a,b) => a.sort-b.sort)" :key="d.difficultyId" size="small" :bordered="false">{{ modeName(d.difficultyId) }}</n-tag><span v-if="!m.difficulties.some(d => !d.deletedAt)">—</span></n-space></td>
-              <td>{{ layoutCounts.get(m.id) ?? 0 }}</td><td><n-tag size="small" :type="m.published ? 'success' : 'default'" :bordered="false">{{ m.published ? '已发布' : '草稿' }}</n-tag></td>
+              <td class="map-modes-cell">{{ m.difficulties.filter(d => !d.deletedAt).sort((a,b) => a.sort-b.sort).map(d => modeName(d.difficultyId)).join(' · ') || '—' }}</td>
+              <td class="num-cell">{{ layoutCounts.get(m.id) ?? 0 }}</td><td><n-tag size="small" :type="m.published ? 'success' : 'default'" :bordered="false">{{ m.published ? '已发布' : '草稿' }}</n-tag></td>
               <td><n-space :size="8" :wrap="false"><n-button size="small" secondary :aria-label="`配置地图${m.name}`" @click="openMap(m)">配置</n-button><n-button size="small" quaternary :aria-label="`编辑地图${m.name}`" @click="editMap(m)">编辑</n-button><n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`回收地图${m.name}`" @click="recycle(m)">移入回收站</n-button></n-space></td>
             </tr></tbody>
           </n-table></div>
@@ -257,26 +320,59 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
       <n-tab-pane name="modes" tab="难度字典" display-directive="show"><DictionaryManager kind="modes" /></n-tab-pane>
       <n-tab-pane name="entries" tab="入口字典" display-directive="show"><DictionaryManager kind="entries" /></n-tab-pane>
       <n-tab-pane name="trash" tab="回收站" display-directive="show">
-        <n-card title="回收站" :bordered="false">
-          <div v-if="retired.length" class="map-table-scroll"><n-table :bordered="false" class="recycle-list">
+        <n-card title="回收站" :bordered="false" class="surface-card">
+          <div v-if="retired.length && narrow" class="mobile-card-list">
+            <article v-for="m in retired" :key="m.id" class="mobile-entity-card">
+              <div class="mobile-entity-head"><strong>{{ m.name }}</strong></div>
+              <div class="mobile-entity-meta num-cell">移入时间：{{ formatUpdatedAt(m.deletedAt) }}</div>
+              <div class="mobile-entity-actions">
+                <n-button size="small" secondary :disabled="storeV2.saving" :aria-label="`恢复地图${m.name}`" @click="restore(m)">恢复</n-button>
+                <span class="spacer"></span>
+                <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除回收地图${m.name}`" @click="purge(m)">删除</n-button>
+              </div>
+            </article>
+          </div>
+          <div v-else-if="retired.length" class="map-table-scroll"><n-table :bordered="false" class="recycle-list">
             <thead><tr><th>地图</th><th>移入时间</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="m in retired" :key="m.id"><td>{{ m.name }}</td><td>{{ new Date(m.deletedAt!).toLocaleString('zh-CN', { hour12: false }) }}</td><td><n-space :wrap="false"><n-button size="small" secondary :disabled="storeV2.saving" :aria-label="`恢复地图${m.name}`" @click="restore(m)">恢复</n-button><n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除回收地图${m.name}`" @click="purge(m)">删除</n-button></n-space></td></tr></tbody>
+            <tbody><tr v-for="m in retired" :key="m.id"><td>{{ m.name }}</td><td class="num-cell">{{ formatUpdatedAt(m.deletedAt) }}</td><td><n-space :wrap="false"><n-button size="small" secondary :disabled="storeV2.saving" :aria-label="`恢复地图${m.name}`" @click="restore(m)">恢复</n-button><n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除回收地图${m.name}`" @click="purge(m)">删除</n-button></n-space></td></tr></tbody>
           </n-table></div>
           <n-empty v-else description="回收站为空" class="map-empty" />
         </n-card>
       </n-tab-pane>
     </n-tabs>
 
-    <n-modal :show="!!filterDraft" preset="card" :title="`${storeV2.entranceTypes.find(e => e.id === filterDraft?.type)?.name ?? ''}分类`" style="width:760px;max-width:calc(100vw - 32px)" :mask-closable="false" :closable="!storeV2.saving" :close-on-esc="!storeV2.saving" @update:show="value => { if (!value && !storeV2.saving) filterDraft = null }">
+    <n-modal :show="!!filterDraft" preset="card" class="filter-modal" :title="`${storeV2.entranceTypes.find(e => e.id === filterDraft?.type)?.name ?? ''}分类`" :mask-closable="false" :closable="!storeV2.saving" :close-on-esc="!storeV2.saving" @update:show="value => { if (!value && !storeV2.saving) filterDraft = null }">
       <n-form v-if="filterDraft" label-placement="top" :disabled="storeV2.saving" @submit.prevent="commitFilter">
         <n-form-item label="分类类型"><n-input v-model:value="filterDraft.filter.filterLabel" :input-props="{ 'aria-label': '分类类型' }" placeholder="例如：方向、通道、颜色" /></n-form-item>
         <div class="option-heading"><h3>分类值</h3><n-button size="small" :disabled="storeV2.saving" @click="addFilterOption">添加值</n-button></div>
-        <div class="map-table-scroll"><n-table size="small" :bordered="false" class="option-table">
+        <div v-if="narrow" class="mobile-card-list filter-option-list">
+          <article v-for="option in filterDraft.filter.filterOptions.filter(o => !o.deletedAt)" :key="option.id" class="mobile-entity-card">
+            <div class="option-card-fields">
+              <n-input v-model:value="option.name" :input-props="{ 'aria-label': '分类值' }" placeholder="请输入值" />
+              <n-input-number v-model:value="option.sort" :input-props="{ 'aria-label': '分类值排序' }" />
+            </div>
+            <div class="mobile-entity-actions">
+              <label class="option-switch-label">
+                <span>停用</span>
+                <n-switch v-model:value="option.archived" :aria-label="`${option.name || '新分类值'}停用`" />
+              </label>
+              <n-tag v-if="filterUsage(option.id) > 0" size="small" type="info" :bordered="false">使用中（{{ filterUsage(option.id) }}）</n-tag>
+              <span v-else class="muted">未使用</span>
+              <span class="spacer"></span>
+              <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除分类值${option.name || '新分类值'}`" @click="removeFilterOption(option)">删除</n-button>
+            </div>
+          </article>
+        </div>
+        <div v-else class="map-table-scroll"><n-table size="small" :bordered="false" class="option-table">
           <thead><tr><th>值</th><th>顺序</th><th>停用</th><th>引用</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="option in filterDraft.filter.filterOptions.filter(o => !o.deletedAt).sort((a,b) => a.sort-b.sort)" :key="option.id">
+          <tbody><tr v-for="option in filterDraft.filter.filterOptions.filter(o => !o.deletedAt)" :key="option.id">
             <td><n-input v-model:value="option.name" :input-props="{ 'aria-label': '分类值' }" placeholder="请输入值" /></td>
             <td><n-input-number v-model:value="option.sort" :input-props="{ 'aria-label': '分类值排序' }" /></td>
-            <td><n-switch v-model:value="option.archived" :aria-label="`${option.name || '新分类值'}停用`" /></td><td>{{ filterUsage(option.id) }}</td>
+            <td><n-switch v-model:value="option.archived" :aria-label="`${option.name || '新分类值'}停用`" /></td>
+            <td>
+              <n-tag v-if="filterUsage(option.id) > 0" size="small" type="info" :bordered="false">使用中（{{ filterUsage(option.id) }}）</n-tag>
+              <span v-else class="muted">未使用</span>
+            </td>
             <td><n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除分类值${option.name || '新分类值'}`" @click="removeFilterOption(option)">删除</n-button></td>
           </tr></tbody>
         </n-table></div>
@@ -318,6 +414,8 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
 .map-list-table td:nth-child(2) { max-width:320px; }
 .map-list-table td:nth-child(n+3), .map-list-table th:nth-child(n+3) { white-space:nowrap; }
 .map-list-table td:last-child { width:220px; }
+.map-modes-cell { color: var(--text-dim); }
+.num-cell { font-variant-numeric: tabular-nums; }
 .map-search { width:200px; }
 .map-detail-heading { margin-bottom:24px; }
 .difficulty-controls { display:flex; align-items:center; justify-content:space-between; padding:16px 0; border-bottom:1px solid var(--border); }
@@ -336,7 +434,7 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
 .entrance-list td:nth-child(2) { width:180px; }
 .entrance-list th { white-space:nowrap; }
 .option-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
-.option-heading h3 { margin:0; font-size:14px; }
+.option-heading h3 { margin:0; font-size:15px; }
 .option-table { min-width:570px; }
 .option-table td:first-child { min-width:140px; }
 .option-table td:nth-child(2) { width:120px; }
@@ -346,12 +444,18 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
 .recycle-list { min-width:510px; }
 .recycle-list td:last-child { width:160px; }
 .map-empty { padding:48px 0; }
-.form-error { color:var(--error, #e88080); }
-@media(max-width:700px) {
-  .map-list-panel :deep(.n-card-header) { align-items:flex-start; gap:16px; flex-direction:column; }
-  .map-list-panel :deep(.n-card-header__extra) { margin-left:0; }
-  .map-search { width:160px; }
-  .map-detail-heading :deep(.n-page-header__extra) { margin-top:16px; }
-  .difficulty-panel :deep(.n-card__content) { padding:16px; }
+.form-error { color:var(--danger); font-size: var(--text-sm); }
+@media(max-width:719px) {
+  .map-list-panel :deep(.n-card-header) { align-items:stretch; gap:12px; flex-direction:column; }
+  .map-list-panel :deep(.n-card-header__extra) { margin-left:0; width:100%; }
+  .map-header-tools { display:grid !important; grid-template-columns:minmax(0, 1fr) auto; width:100%; gap:10px !important; }
+  .map-search { width:100%; }
+  .map-detail-heading { margin-bottom:16px; }
+  .map-detail-heading :deep(.n-page-header) { flex-direction:column; align-items:stretch; gap:10px; }
+  .map-detail-heading :deep(.n-page-header__main) { min-width:0; }
+  .map-detail-heading :deep(.n-page-header__title) { margin-right:0; }
+  .map-detail-heading :deep(.n-page-header__extra) { margin-left:0; margin-top:0; }
+  .default-entry { flex-direction:column; align-items:stretch; gap:8px; }
+  .default-entry :deep(.n-select) { width:100%; }
 }
 </style>

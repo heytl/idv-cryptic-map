@@ -14,12 +14,15 @@ import {
 import {
   NAlert,
   NButton,
+  NCollapse,
+  NCollapseItem,
   NFormItem,
   NImage,
   NInput,
   NModal,
   NSelect,
   NSwitch,
+  useDialog,
   useMessage,
 } from "naive-ui";
 import { computed, reactive, ref, onBeforeUnmount } from "vue";
@@ -33,10 +36,14 @@ import { storeV2 } from "../store-v2";
 const props = defineProps<{ map: Layout; isNew?: boolean }>();
 const emit = defineEmits<{ apply: [map: Layout]; cancel: [] }>();
 const message = useMessage();
+const dialog = useDialog();
 // props 来自 Vue reactive store，structuredClone 不能复制 Proxy；先转成普通 JSON 数据。
 const cloneMap = (map: Layout): Layout =>
   JSON.parse(JSON.stringify(map)) as Layout;
 const draft = reactive<Layout>(cloneMap(props.map));
+const initialSnapshot = JSON.stringify(draft);
+const isDirty = computed(() => JSON.stringify(draft) !== initialSnapshot);
+const nameCustomized = ref(!props.isNew && Boolean(draft.name.trim()));
 // A first publication can finish while this editor holds an older draft.
 const modeLocked = computed(() => draft.modeLocked || props.map.modeLocked);
 const busy = ref("");
@@ -264,14 +271,72 @@ function setPublished(value: boolean): void {
   draft.published = value;
 }
 
+function deriveLayoutSlug(displayName: string, id: number): string {
+  const ascii = displayName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+|[-_]+$/g, "");
+  return ascii ? `${ascii.slice(0, 40)}-${id}` : `layout-${id}`;
+}
+
+function onDisplayNameInput(value: string): void {
+  draft.displayName = value;
+  if (props.isNew && !nameCustomized.value) {
+    draft.name = value.trim() ? deriveLayoutSlug(value, draft.id) : "";
+  }
+}
+
+function onInternalNameInput(value: string): void {
+  nameCustomized.value = Boolean(value.trim());
+  draft.name = value;
+}
+
+const cancelConfirmOpen = ref(false);
+
+function requestCancel(): void {
+  if (busy.value || cancelConfirmOpen.value) return;
+  if (!isDirty.value) {
+    emit("cancel");
+    return;
+  }
+  cancelConfirmOpen.value = true;
+  dialog.warning({
+    title: "放弃当前修改？",
+    content: "布局中的改动还未点击“应用”，关闭后这些修改将丢失。",
+    positiveText: "放弃修改",
+    negativeText: "继续编辑",
+    positiveButtonProps: { type: "error" },
+    onPositiveClick: () => {
+      cancelConfirmOpen.value = false;
+      emit("cancel");
+    },
+    onNegativeClick: () => {
+      cancelConfirmOpen.value = false;
+    },
+    onClose: () => {
+      cancelConfirmOpen.value = false;
+    },
+    onMaskClick: () => {
+      cancelConfirmOpen.value = false;
+    },
+    onEsc: () => {
+      cancelConfirmOpen.value = false;
+    },
+  });
+}
+
 function apply(): void {
   if (floorConflicts.value.length) { message.warning('请先核对并确认楼层素材归属'); return; }
   if (!gameMap.value?.difficulties.some(d => d.difficultyId === draft.mode && !d.deletedAt)) {
     message.warning('请先为目标地图添加难度'); return;
   }
-  if (!draft.name.trim() || !draft.displayName.trim()) {
-    message.warning("逻辑名和展示名都要填写");
+  if (!draft.displayName.trim()) {
+    message.warning("请填写展示名");
     return;
+  }
+  if (!draft.name.trim()) {
+    draft.name = deriveLayoutSlug(draft.displayName, draft.id);
   }
   if (draft.entrances.some(e => !e.deletedAt && !allowedEntranceTypes(gameMap.value, draft.mode).includes(e.type))) {
     message.warning("存在当前难度不允许的入口，请移除或调整难度");
@@ -295,141 +360,176 @@ function apply(): void {
     class="editor-modal"
     :title="`布局 · #${draft.id} · ${draft.displayName || '新增地图'}`"
     :mask-closable="false"
-    @update:show="(value: boolean) => value || emit('cancel')"
-    @close="emit('cancel')"
+    :closable="!busy"
+    :close-on-esc="!busy"
+    @update:show="(value: boolean) => { if (!value) requestCancel(); }"
   >
-    <div class="form-cols">
-      <n-form-item label="所属地图"><n-select role="combobox" :value="draft.gameMapId" :disabled="!isNew" :options="storeV2.gameMaps.filter(m=>!m.deletedAt).map(m=>({label:m.name,value:m.id}))" aria-label="布局所属地图" @update:value="changeGameMap" /></n-form-item>
-      <n-form-item label="模式">
-        <n-select role="combobox" :value="draft.mode" :options="modeOptions" :disabled="modeLocked || draft.published" aria-label="布局难度" @update:value="changeMode" />
-      </n-form-item>
-      <n-form-item label="发布">
-        <n-switch :value="draft.published" @update:value="setPublished" />
-        <span class="muted" style="margin-left: 10px"
-          >草稿可以缺图；发布时才完整检查</span
-        >
-      </n-form-item>
-      <n-form-item label="逻辑名">
-        <n-input
-          v-model:value="draft.name"
-          placeholder="稳定标识，如 front-left"
-        />
-      </n-form-item>
-      <n-form-item label="展示名">
-        <n-input
-          v-model:value="draft.displayName"
-          placeholder="前台和小程序展示的名称"
-        />
-      </n-form-item>
-      <n-form-item label="备注" class="full">
-        <n-input v-model:value="draft.remarks" type="textarea" :rows="2" />
-      </n-form-item>
-    </div>
-
-    <n-alert v-if="floorConflicts.length" type="warning">
-      <div v-for="f in floorConflicts" :key="f.id">{{floorOrigins[f.id]}} → {{f.name}}</div>
-      <n-button size="small" @click="confirmFloorReuse">确认沿用这些楼层素材</n-button>
-    </n-alert>
-    <h3 class="section-title">全图与楼层区域</h3>
-    <p class="muted">上传完整全图，在图上选择楼层范围。楼层保存像素坐标，不再生成图片。</p>
-    <div class="whole-crop-toolbar">
-      <n-button type="primary" :disabled="!!busy" @click="uploadFull">上传全图并设置区域</n-button>
-      <span class="muted">旧楼层可逐张转换；新全图需要重新确认已转换区域。</span>
-    </div>
-    <div class="img-slots">
-      <div v-for="floor in floorSlots" :key="floor" class="img-slot" :class="{ missing: !draft.floorImages[floor] && !floorRect(floor) }">
-        <div class="frame">
-          <button v-if="floorRect(floor) && draft.floorRegions && draft.floorImages.full" class="region-preview-button" :aria-label="`预览${floorLabels[floor]}`" @click="previewFloor = floor"><RegionPreview :src="mediaUrl(draft.floorImages.full.key)" :width="draft.floorRegions.imageWidth" :height="draft.floorRegions.imageHeight" :rect="floorRect(floor)!" :label="floorLabels[floor]" /></button>
-          <n-image v-else-if="draft.floorImages[floor]" :src="mediaUrl(draft.floorImages[floor]!.key)" object-fit="contain" lazy />
-          <span v-else class="muted">尚未设置</span>
+    <div class="editor-body">
+      <section class="editor-section editor-form-grid">
+        <div class="form-pair">
+          <n-form-item label="所属地图" :show-feedback="false"><n-select role="combobox" :value="draft.gameMapId" :disabled="!isNew" :options="storeV2.gameMaps.filter(m=>!m.deletedAt).map(m=>({label:m.name,value:m.id}))" aria-label="布局所属地图" @update:value="changeGameMap" /></n-form-item>
+          <n-form-item label="难度" :show-feedback="false">
+            <n-select role="combobox" :value="draft.mode" :options="modeOptions" :disabled="modeLocked || draft.published" aria-label="布局难度" @update:value="changeMode" />
+          </n-form-item>
         </div>
-        <div class="k">{{ floorLabels[floor] }}{{ floor === 'full' ? '（默认）' : floorRect(floor) ? ' · 区域' : draft.floorImages[floor] ? ' · 待转换' : '' }}</div>
-        <div class="row-actions" style="justify-content: center">
-          <template v-if="floor === 'full'">
-            <n-button :disabled="!!busy" @click="uploadFull">换图</n-button>
-            <n-button :disabled="!!busy || !draft.floorImages.full" @click="openFullCrop">裁切全图</n-button>
-          </template>
-          <n-button v-else :disabled="!!busy || !draft.floorImages.full" @click="openRegions(floor)">{{ floorRect(floor) ? '调整区域' : '选择区域' }}</n-button>
-          <n-button v-if="floor !== 'full'" :disabled="!!busy" @click="uploadFloor(floor)">上传独立图片</n-button>
-          <n-button :disabled="!!busy || (!draft.floorImages[floor] && !floorRect(floor))" @click="removeFloor(floor)">移除</n-button>
-        </div>
-      </div>
-    </div>
-
-    <h3 class="section-title">入口选项图</h3>
-    <div class="entrance-admin-list">
-      <div
-        v-for="{ entrance, index } in activeEntrances"
-        :key="entrance.id"
-        class="entrance-admin-row"
-      >
-        <div class="entrance-admin-preview">
-          <n-image
-            v-if="entrance.image"
-            :src="mediaUrl(entrance.image.key)"
-            object-fit="cover"
-            lazy
+        <n-form-item label="展示名" :show-feedback="false">
+          <n-input
+            :value="draft.displayName"
+            placeholder="前台和小程序展示的名称"
+            @update:value="onDisplayNameInput"
           />
-          <span v-else class="muted">缺图</span>
+        </n-form-item>
+        <div class="editor-publish-bar">
+          <div class="editor-publish-copy">
+            <strong id="editor-publish-label">发布到前台</strong>
+            <span id="editor-publish-desc" class="muted">草稿可以缺图；发布时才完整检查</span>
+          </div>
+          <n-switch
+            :value="draft.published"
+            aria-labelledby="editor-publish-label"
+            aria-describedby="editor-publish-desc"
+            @update:value="setPublished"
+          />
         </div>
-        <strong>{{ entryLabels[entrance.type] }}</strong>
-        <div v-if="filterOptions(entrance.type).length || entrance.filterValue" class="entrance-classifier">
-          <span class="entrance-field-label">{{ entryDefinition(entrance.type)?.filterLabel }}</span>
-          <n-select role="combobox" :value="entrance.filterValue ?? null" :options="filterOptions(entrance.type)" clearable placeholder="可后补" @update:value="value => entrance.filterValue = value ?? undefined" />
+        <n-form-item label="备注" :show-feedback="false">
+          <n-input v-model:value="draft.remarks" type="textarea" :rows="2" />
+        </n-form-item>
+        <n-collapse class="editor-advanced-collapse">
+          <n-collapse-item title="高级设置（内部标识，通常自动生成）" name="advanced">
+            <n-form-item label="内部标识" :show-feedback="false">
+              <n-input
+                :value="draft.name"
+                placeholder="留空或自动生成稳定标识，如 layout-101"
+                @update:value="onInternalNameInput"
+              />
+            </n-form-item>
+          </n-collapse-item>
+        </n-collapse>
+      </section>
+
+      <n-alert v-if="floorConflicts.length" type="warning">
+        <div v-for="f in floorConflicts" :key="f.id">{{floorOrigins[f.id]}} → {{f.name}}</div>
+        <n-button size="small" @click="confirmFloorReuse">确认沿用这些楼层素材</n-button>
+      </n-alert>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <div>
+            <h3 class="section-title">全图与楼层区域</h3>
+            <p class="editor-section-desc">上传完整全图后可直接框选楼层范围；也支持旧楼层图逐张转换。</p>
+          </div>
+          <n-button type="primary" size="small" :disabled="!!busy" @click="uploadFull">上传全图并设置区域</n-button>
         </div>
-        <div class="entrance-admin-actions">
-          <n-button
-            size="small"
-            :disabled="!!busy"
-            @click="replaceEntrance(index)"
-            >换图</n-button
-          >
-          <n-button
-            size="small"
-            :disabled="!!busy || !(entrance.image || draft.floorImages.full)"
-            @click="openEntranceRecrop(index)"
-          >
-            裁剪
-          </n-button>
-          <n-button
-            size="small"
-            tertiary
-            type="error"
-            :disabled="!!busy"
-            @click="removeEntrance(index)"
-          >
-            移除入口
-          </n-button>
+        <div class="img-slots">
+          <div v-for="floor in floorSlots" :key="floor" class="img-slot" :class="{ missing: !draft.floorImages[floor] && !floorRect(floor) }">
+            <div class="frame">
+              <button v-if="floorRect(floor) && draft.floorRegions && draft.floorImages.full" class="region-preview-button" :aria-label="`预览${floorLabels[floor]}`" @click="previewFloor = floor"><RegionPreview :src="mediaUrl(draft.floorImages.full.key)" :width="draft.floorRegions.imageWidth" :height="draft.floorRegions.imageHeight" :rect="floorRect(floor)!" :label="floorLabels[floor]" /></button>
+              <n-image v-else-if="draft.floorImages[floor]" :src="mediaUrl(draft.floorImages[floor]!.key)" object-fit="contain" lazy />
+              <span v-else class="muted">尚未设置</span>
+            </div>
+            <div class="img-slot-body">
+              <div class="k">{{ floorLabels[floor] }}{{ floor === 'full' ? '（默认）' : floorRect(floor) ? ' · 区域' : draft.floorImages[floor] ? ' · 待转换' : '' }}</div>
+              <div class="row-actions v2-slot-actions">
+                <template v-if="floor === 'full'">
+                  <n-button size="small" secondary :disabled="!!busy" @click="uploadFull">换图</n-button>
+                  <n-button size="small" :disabled="!!busy || !draft.floorImages.full" @click="openFullCrop">裁切全图</n-button>
+                </template>
+                <n-button v-else size="small" secondary :disabled="!!busy || !draft.floorImages.full" @click="openRegions(floor)">{{ floorRect(floor) ? '调整区域' : '选择区域' }}</n-button>
+                <n-button v-if="floor !== 'full'" size="small" :disabled="!!busy" @click="uploadFloor(floor)">上传独立图片</n-button>
+                <n-button size="small" quaternary type="error" :disabled="!!busy || (!draft.floorImages[floor] && !floorRect(floor))" @click="removeFloor(floor)">移除</n-button>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-      <div v-if="missingEntranceTypes.length" class="toolbar">
-        <span class="muted">补充当前模式需要的入口：</span>
-        <n-button
-          v-for="type in missingEntranceTypes"
-          :key="type"
-          size="small"
-          @click="addEntrance(type)"
+      </section>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <div>
+            <h3 class="section-title">入口选项图</h3>
+          </div>
+          <span class="stats-panel-count">{{ activeEntrances.length }} 个入口</span>
+        </div>
+        <div class="entrance-admin-list">
+          <div
+            v-for="{ entrance, index } in activeEntrances"
+            :key="entrance.id"
+            class="entrance-admin-row"
+          >
+            <div class="entrance-admin-preview">
+              <n-image
+                v-if="entrance.image"
+                :src="mediaUrl(entrance.image.key)"
+                object-fit="cover"
+                lazy
+              />
+              <span v-else class="muted">缺图</span>
+            </div>
+            <strong class="entrance-admin-name">{{ entryLabels[entrance.type] }}</strong>
+            <div v-if="filterOptions(entrance.type).length || entrance.filterValue" class="entrance-classifier">
+              <span class="entrance-field-label">{{ entryDefinition(entrance.type)?.filterLabel }}</span>
+              <n-select role="combobox" :value="entrance.filterValue ?? null" :options="filterOptions(entrance.type)" clearable placeholder="可后补" @update:value="value => entrance.filterValue = value ?? undefined" />
+            </div>
+            <div class="entrance-admin-actions">
+              <n-button
+                size="small"
+                secondary
+                :disabled="!!busy"
+                @click="replaceEntrance(index)"
+                >换图</n-button
+              >
+              <n-button
+                size="small"
+                secondary
+                :disabled="!!busy || !(entrance.image || draft.floorImages.full)"
+                @click="openEntranceRecrop(index)"
+              >
+                裁剪
+              </n-button>
+              <span class="spacer"></span>
+              <n-button
+                size="small"
+                quaternary
+                type="error"
+                :disabled="!!busy"
+                @click="removeEntrance(index)"
+              >
+                移除入口
+              </n-button>
+            </div>
+          </div>
+          <div v-if="missingEntranceTypes.length" class="toolbar">
+            <span class="muted">补充当前难度需要的入口：</span>
+            <n-button
+              v-for="type in missingEntranceTypes"
+              :key="type"
+              size="small"
+              @click="addEntrance(type)"
+            >
+              + {{ entryLabels[type] }}
+            </n-button>
+          </div>
+        </div>
+      </section>
+
+      <n-alert v-if="issues.length" type="warning">
+        <div>当前可以保存为草稿；要发布还需处理：</div>
+        <ul class="issue-list">
+          <li v-for="issue in issues" :key="issue">{{ issue }}</li>
+        </ul>
+      </n-alert>
+    </div>
+
+    <template #footer>
+      <div class="dialog-actions">
+        <span v-if="busy" class="muted">{{ busy }}</span>
+        <span class="spacer"></span>
+        <n-button :disabled="!!busy" @click="requestCancel">取消</n-button>
+        <n-button type="primary" :disabled="!!busy" @click="apply"
+          >应用（还需保存内容）</n-button
         >
-          + {{ entryLabels[type] }}
-        </n-button>
       </div>
-    </div>
-
-    <n-alert v-if="issues.length" type="warning" style="margin-top: 16px">
-      <div>当前可以保存为草稿；要发布还需处理：</div>
-      <ul class="issue-list">
-        <li v-for="issue in issues" :key="issue">{{ issue }}</li>
-      </ul>
-    </n-alert>
-
-    <div class="dialog-actions">
-      <span v-if="busy" class="muted">{{ busy }}</span>
-      <span class="spacer"></span>
-      <n-button @click="emit('cancel')">取消</n-button>
-      <n-button type="primary" :disabled="!!busy" @click="apply"
-        >应用（还需保存内容）</n-button
-      >
-    </div>
+    </template>
 
     <n-modal :show="!!previewFloor" preset="card" :title="previewFloor ? floorLabels[previewFloor] : ''" style="width: min(90vw, 900px)" @update:show="previewFloor = null">
       <div v-if="previewFloor && floorRect(previewFloor) && draft.floorRegions && draft.floorImages.full" class="region-preview-large"><RegionPreview :src="mediaUrl(draft.floorImages.full.key)" :width="draft.floorRegions.imageWidth" :height="draft.floorRegions.imageHeight" :rect="floorRect(previewFloor)!" :label="floorLabels[previewFloor]" /></div>

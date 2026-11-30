@@ -3,9 +3,11 @@ import { computed, ref } from 'vue';
 import { NAlert, NButton, NCard, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace, NSwitch, NTable, NTag, useDialog, useMessage } from 'naive-ui';
 import { definitionReferences, type Definition } from '@idv-map/shared/dynamic';
 import { storeV2, saveImmediateV2 } from '../store-v2';
+import { useIsNarrow } from '../ui';
 
 const props = defineProps<{ kind: 'modes' | 'entries' }>();
 const message = useMessage(), dialog = useDialog();
+const narrow = useIsNarrow();
 const title = computed(() => props.kind === 'modes' ? '难度' : '入口');
 const definitions = computed(() => props.kind === 'modes' ? storeV2.difficulties : storeV2.entranceTypes);
 const rows = computed(() => definitions.value.filter(d => !d.deletedAt).sort((a, b) => a.sort - b.sort));
@@ -55,11 +57,16 @@ function remove(item: Definition, usage = count(item.id)) {
   return true;
 }
 function removeDefinition(item: Definition) {
-  if (storeV2.saving || !unused(count(item.id))) return;
+  if (storeV2.saving) return;
+  const usage = count(item.id);
+  if (!unused(usage)) {
+    message.warning(`「${item.name}」正被 ${usage} 处地图或布局使用中，请先取消引用后再删除`);
+    return;
+  }
   const kind = props.kind;
   dialog.warning({
     title: `删除${title.value}`,
-    content: `确定删除「${item.name}」？确认后立即保存。`,
+    content: `确定删除「${item.name}」？确认后立即保存，删除后不可直接撤销。`,
     positiveText: '删除', negativeText: '取消', positiveButtonProps: { type: 'error' },
     async onPositiveClick() {
       const draft = { ...item };
@@ -67,7 +74,7 @@ function removeDefinition(item: Definition) {
       const failure = await saveImmediateV2(config => {
         const values = kind === 'entries' ? config.entranceTypes : config.difficulties;
         const existing = values.find(d => d.id === item.id);
-        if (!existing) throw new Error('字典不存在，请刷新后重试');
+        if (!existing) throw new Error('记录不存在，请刷新后重试');
         Object.assign(existing, { deletedAt: draft.deletedAt, archived: true });
       });
       if (failure) { message.error(failure, { duration: 10000, closable: true }); return false; }
@@ -79,20 +86,38 @@ function removeDefinition(item: Definition) {
 </script>
 
 <template>
-  <n-card :bordered="false" class="dictionary-list">
+  <n-card :bordered="false" class="surface-card dictionary-list">
     <template #header>{{ title }}字典</template>
     <template #header-extra><n-button type="primary" :disabled="storeV2.saving" @click="edit()">新增{{ title }}</n-button></template>
-    <div v-if="rows.length" class="table-scroll">
+    <div v-if="rows.length && narrow" class="mobile-card-list">
+      <article v-for="item in rows" :key="item.id" class="mobile-entity-card">
+        <div class="mobile-entity-head">
+          <div><strong>{{ item.name }}</strong> <span class="num-cell muted">· 顺序 {{ item.sort }}</span></div>
+          <n-tag size="small" :type="item.archived ? 'default' : 'success'" :bordered="false">{{ item.archived ? '停用' : '启用' }}</n-tag>
+        </div>
+        <div class="mobile-entity-actions">
+          <n-tag v-if="count(item.id) > 0" size="small" type="info" :bordered="false">使用中（{{ count(item.id) }} 处）</n-tag>
+          <span v-else class="muted">未使用</span>
+          <span class="spacer"></span>
+          <n-button size="small" secondary :disabled="storeV2.saving" :aria-label="`编辑${title}${item.name}`" @click="edit(item)">编辑</n-button>
+          <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :title="count(item.id) > 0 ? `正在被 ${count(item.id)} 处使用，暂不可删除` : `删除${title}`" :aria-label="`删除${title}${item.name}`" @click="removeDefinition(item)">删除</n-button>
+        </div>
+      </article>
+    </div>
+    <div v-else-if="rows.length" class="table-scroll">
       <n-table :bordered="false" size="medium" class="dictionary-table">
         <thead><tr><th>名称</th><th>顺序</th><th>状态</th><th>引用</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="item in rows" :key="item.id">
-            <td><strong>{{ item.name }}</strong></td><td>{{ item.sort }}</td>
+            <td><strong>{{ item.name }}</strong></td><td class="num-cell">{{ item.sort }}</td>
             <td><n-tag size="small" :type="item.archived ? 'default' : 'success'" :bordered="false">{{ item.archived ? '停用' : '启用' }}</n-tag></td>
-            <td>{{ count(item.id) }}</td>
+            <td>
+              <n-tag v-if="count(item.id) > 0" size="small" type="info" :bordered="false">使用中（{{ count(item.id) }} 处）</n-tag>
+              <span v-else class="muted">未使用</span>
+            </td>
             <td><n-space :size="8" :wrap="false">
               <n-button size="small" secondary :disabled="storeV2.saving" :aria-label="`编辑${title}${item.name}`" @click="edit(item)">编辑</n-button>
-              <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`删除${title}${item.name}`" @click="removeDefinition(item)">删除</n-button>
+              <n-button size="small" quaternary type="error" :disabled="storeV2.saving" :title="count(item.id) > 0 ? `正在被 ${count(item.id)} 处使用，暂不可删除` : `删除${title}`" :aria-label="`删除${title}${item.name}`" @click="removeDefinition(item)">删除</n-button>
             </n-space></td>
           </tr>
         </tbody>
@@ -121,6 +146,10 @@ function removeDefinition(item: Definition) {
 .dictionary-table { min-width:540px; }
 .dictionary-table td:last-child { width:136px; }
 .dictionary-table th:not(:first-child), .dictionary-table td:not(:first-child) { white-space:nowrap; }
+.num-cell { font-variant-numeric: tabular-nums; }
 .definition-properties { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
 .definition-properties :deep(.n-input-number) { width:100%; }
+@media(max-width:719px) {
+  .definition-properties { grid-template-columns:1fr; gap:0; }
+}
 </style>
