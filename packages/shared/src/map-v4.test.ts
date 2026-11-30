@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureV4 } from '../test/fixtures';
-import { migrateV3ToV4, normalizeMapConfigV4, validateMapConfigV4, toPublicMapConfigV6, isPublicMapConfigV6, projectLegacyConfig, hydrateConfigV6, availableFloors, resolveFloorSource, entranceFilterFor } from './map-v4';
+import { migrateV3ToV4, normalizeMapConfigV4, validateMapConfigV4, toPublicMapConfigV6, isPublicMapConfigV6, projectLegacyConfig, hydrateConfigV6, availableFloors, resolveFloorSource, entranceFilterFor, entranceAvailabilityIssues } from './map-v4';
+import { formatBeijingDateDot } from './date';
 import { isPublicMapConfigV4, isPublicMapConfigV5, resolvePublicMediaUrls } from './map-client';
 import { isContentAssetKey, isContentAssetForRole, CONTENT_IMAGE_URL_PATTERN } from './media-paths.mjs';
 import { toPublicMapConfigV5, type MapConfigV3 } from './map-v3';
@@ -122,5 +123,28 @@ describe('dynamic map boundary', () => {
       else l.floorRegions = { sourceKey: l.floorImages.full!.key, imageWidth: 100, imageHeight: 100, regions: { cropped: { x: 0, y: 0, width: 50, height: 50 } } };
       expect(validateMapConfigV4(c).errors.join()).toContain('图片或区域引用');
     }
+  });
+  it('formats Beijing dot dates and reports human-readable entrance availability issues', () => {
+    expect(formatBeijingDateDot('2026-11-29T18:30:00.000Z')).toBe('2026.11.30');
+    expect(formatBeijingDateDot('2026-11-29')).toBe('2026.11.29');
+    expect(formatBeijingDateDot('')).toBe('');
+    expect(formatBeijingDateDot(null)).toBe('');
+    expect(formatBeijingDateDot('not-a-date')).toBe('');
+
+    const before = fixtureV4();
+    before.gameMaps[0].difficulties[0].entranceRules.enabled = [];
+    const next = structuredClone(before);
+    next.gameMaps[0].difficulties[0].entranceRules.enabled = ['side'];
+    for (const l of next.layouts) {
+      if (l.gameMapId === next.gameMaps[0].id && l.mode === next.gameMaps[0].difficulties[0].difficultyId) {
+        l.published = false;
+      }
+    }
+    const issues = entranceAvailabilityIssues(next, before);
+    expect(issues.length).toBeGreaterThan(0);
+    const diffName = next.difficulties.find(d => d.id === next.gameMaps[0].difficulties[0].difficultyId)?.name ?? '';
+    expect(issues[0]).toContain(diffName);
+    expect(issues[0]).toContain('侧门');
+    expect(issues[0]).toContain('请先补充完整布局或关闭开放');
   });
 });

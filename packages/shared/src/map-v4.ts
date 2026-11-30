@@ -227,14 +227,19 @@ export function layoutPublicationIssues(l: LayoutV4, map?: GameMapV4, requireOpe
 export function entranceAvailabilityIssues(next: MapConfigV4, previous: MapConfigV4): string[] {
   const ready = (c: MapConfigV4) => new Set(c.layouts.filter(l => l.published && !l.deletedAt && l.floorImages.full).flatMap(l => l.entrances.filter(completeEntrance).map(e => `${l.gameMapId}/${l.mode}/${e.type}`)));
   const before = ready(previous), after = ready(next), oldMaps = new Map(previous.gameMaps.map(m => [m.id, m]));
+  const modeNames = new Map(next.difficulties.map(d => [d.id, d.name]));
+  const entranceNames = new Map(next.entranceTypes.map(t => [t.id, t.name]));
   const errors: string[] = [];
   for (const m of next.gameMaps)
     if (m.published && !m.deletedAt)
       for (const mode of availableModes(m))
         for (const type of enabledEntranceTypes(m, mode)) {
           const key = `${m.id}/${mode}/${type}`, old = oldMaps.get(m.id);
-          if (!after.has(key) && (!old?.published || old.deletedAt || !enabledEntranceTypes(old, mode).includes(type) || before.has(key)))
-            errors.push(`${m.name}：${mode} / ${type} 没有已发布的完整资料`);
+          if (!after.has(key) && (!old?.published || old.deletedAt || !enabledEntranceTypes(old, mode).includes(type) || before.has(key))) {
+            const modeLabel = modeNames.get(mode) || MODE_LABELS[mode as keyof typeof MODE_LABELS] || mode;
+            const entranceLabel = entranceNames.get(type) || ENTRANCE_LABELS[type as keyof typeof ENTRANCE_LABELS] || type;
+            errors.push(`地图 ${m.name}：${modeLabel} · ${entranceLabel} 没有已发布的完整资料，请先补充完整布局或关闭开放`);
+          }
         }
   return errors;
 }
