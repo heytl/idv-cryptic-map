@@ -132,4 +132,18 @@ describe('map touch and floor swipe integration', () => {
     event(windowTarget, 'mousemove', point(100)); event(windowTarget, 'mouseup', {});
     expect(event(viewport, 'click', {}).defaultPrevented).toBe(true);
   });
+  it('reports zoom limit flags at min and max bounds and restores them on reset', () => {
+    const { zoom } = setup();
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(true);
+    zoom.zoomByFactor(10);
+    expect(zoom.canZoomIn.value).toBe(false);
+    expect(zoom.canZoomOut.value).toBe(true);
+    zoom.zoomByFactor(0.1);
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(false);
+    zoom.reset(true);
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(true);
+  });
 });

@@ -58,8 +58,8 @@ function onBackdrop(event: MouseEvent) {
   <div class="catalog-conditions">
     <button ref="trigger" class="condition-summary" aria-haspopup="dialog" :aria-expanded="expanded" @click="open">
       <span>{{ mapName }}</span><span class="condition-dot" aria-hidden="true">·</span>
-      <span>{{ MODE_LABELS[mode] }}</span><span class="condition-dot" aria-hidden="true">·</span>
-      <span>{{ ENTRANCE_LABELS[entrance] }}</span>
+      <span>{{ MODE_LABELS[mode] ?? mode }}</span><span class="condition-dot" aria-hidden="true">·</span>
+      <span>{{ ENTRANCE_LABELS[entrance] ?? entrance }}</span>
       <svg class="condition-chevron" :class="{ expanded }" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 7 5 5 5-5" /></svg>
       <span class="sr-only">，选择条件</span>
     </button>
@@ -79,17 +79,17 @@ function onBackdrop(event: MouseEvent) {
             <button v-for="map in gameMaps" :key="map.id" type="button" class="tab-btn" :class="{ active: draftMap === map.id }" :aria-pressed="draftMap === map.id" @click="selectMap(map.id)">{{ map.name }}</button>
           </div>
         </div>
-        <div class="condition-field" role="group" aria-label="模式">
-          <span class="condition-label">模式</span>
-          <p v-if="modes.length === 1" class="condition-map-name">{{ MODE_LABELS[modes[0]!] }}</p>
+        <div class="condition-field" role="group" aria-label="难度">
+          <span class="condition-label">难度</span>
+          <p v-if="modes.length === 1" class="condition-map-name">{{ MODE_LABELS[modes[0]!] ?? modes[0] }}</p>
           <div v-else class="condition-options">
-            <button v-for="item in modes" :key="item" type="button" class="tab-btn" :class="{ active: draftMode === item }" :aria-pressed="draftMode === item" @click="selectMode(item)">{{ MODE_LABELS[item] }}</button>
+            <button v-for="item in modes" :key="item" type="button" class="tab-btn" :class="{ active: draftMode === item }" :aria-pressed="draftMode === item" @click="selectMode(item)">{{ MODE_LABELS[item] ?? item }}</button>
           </div>
         </div>
         <div class="condition-field" role="group" aria-label="入口">
           <span class="condition-label">入口</span>
           <div class="condition-options">
-            <button v-for="item in allowedEntrances" :key="item" type="button" class="tab-btn" :class="{ active: entrance === item }" :aria-pressed="entrance === item" @click="selectEntrance(item)">{{ ENTRANCE_LABELS[item] }}</button>
+            <button v-for="item in allowedEntrances" :key="item" type="button" class="tab-btn" :class="{ active: draftMap === props.gameMapId && draftMode === props.mode && entrance === item }" :aria-pressed="draftMap === props.gameMapId && draftMode === props.mode && entrance === item" @click="selectEntrance(item)">{{ ENTRANCE_LABELS[item] ?? item }}</button>
           </div>
         </div>
       </div>

@@ -7,6 +7,8 @@ export const mapsV2UpdatedAt = ref("");
 export const mapsV2Version = ref(0);
 export const gameMaps = reactive<PublicGameMap[]>([]);
 export const mapsV2Error = ref("");
+export const mapsV2Loading = ref(false);
+export const mapsV2Loaded = ref(false);
 
 let loadPromise: Promise<boolean> | null = null;
 
@@ -18,31 +20,39 @@ export function publicEndpoint(): string {
 }
 
 export async function ensureMapsV2(): Promise<boolean> {
-  if (gameMaps.length > 0) return true;
+  if (mapsV2Loaded.value || gameMaps.length > 0) return true;
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
+    mapsV2Loading.value = true;
     mapsV2Error.value = "";
     try {
       const response = await fetch(publicEndpoint(), { cache: "no-cache" });
       if (!response.ok)
         throw new Error(
           response.status === 404
-            ? "地图尚未准备好"
-            : `HTTP ${response.status}`,
+            ? "地图数据尚未准备就绪，请稍后再试"
+            : "地图数据暂时无法获取，请检查网络后重试",
         );
       const data = resolvePublicMediaUrls(await response.json(), new URL(publicEndpoint(), window.location.href).href);
-      if (!isPublicMapConfigV5(data)) throw new Error("地图协议不合法，请更新服务端与客户端");
+      if (!isPublicMapConfigV5(data)) throw new Error("地图数据格式异常，请刷新页面后重试");
       hydrateConfigV6(data);
       mapsV2.splice(0, mapsV2.length, ...data.layouts);
       gameMaps.splice(0, gameMaps.length, ...data.gameMaps);
       mapsV2UpdatedAt.value = data.updatedAt;
       mapsV2Version.value = data.dataVersion;
+      mapsV2Loaded.value = true;
       return true;
     } catch (error) {
-      mapsV2Error.value =
-        error instanceof Error ? error.message : "地图加载失败";
+      const message = error instanceof Error ? error.message : "";
+      const isJsonError = error instanceof SyntaxError || /json|unexpected token/i.test(message);
+      mapsV2Error.value = isJsonError
+        ? "地图数据暂时无法读取，请稍后重试"
+        : /fetch|network|load failed/i.test(message)
+          ? "网络连接失败，请检查网络后重试"
+          : message || "地图加载失败，请稍后重试";
       return false;
     } finally {
+      mapsV2Loading.value = false;
       loadPromise = null;
     }
   })();

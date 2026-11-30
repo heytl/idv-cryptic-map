@@ -1,9 +1,23 @@
+import { watch } from "vue";
 import { createRouter, createWebHashHistory } from "vue-router";
-import { normalizeV2Route, routes } from "./routes";
-import { findEntranceV2, findMapV2 } from "./data/maps-v2";
+import { routes } from "./routes";
+import {
+  findEntranceV2,
+  findMapV2,
+  gameMaps,
+  isEntranceType,
+  isGameMode,
+  mapsV2Loaded,
+} from "./data/maps-v2";
+import {
+  clearSupersededNavigation,
+  installV2Router,
+  mapsRouteRetrying,
+  navigationSuperseded,
+} from "./v2Navigation";
 import { rememberCatalog } from "./catalogPreferences";
 import { createVisitTracker } from "./telemetry";
-import type { EntranceType } from "@idv-map/shared/dynamic";
+import { enabledEntranceTypes } from "@idv-map/shared/dynamic";
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -16,7 +30,7 @@ export const router = createRouter({
   },
 });
 
-router.beforeEach(normalizeV2Route);
+installV2Router(router);
 
 const tracker = createVisitTracker(
   (event) => {
@@ -31,14 +45,27 @@ const tracker = createVisitTracker(
   () => crypto.randomUUID(),
 );
 function trackVisit() {
+  if (mapsRouteRetrying.value || navigationSuperseded.value) return;
   const route = router.currentRoute.value;
+  if (route.name !== "map-v2") {
+    tracker.navigate(null, document.visibilityState === "visible", navigator.onLine);
+    return;
+  }
+  const gameMapId = String(route.params.gameMapId);
+  const gameMap = gameMaps.find((m) => m.id === gameMapId);
+  const mode = route.params.mode;
+  const entranceType = route.params.entrance;
   const layout =
-    route.name === "map-v2"
-      ? findMapV2(Number(route.params.layoutId))
+    gameMap &&
+    isGameMode(mode) &&
+    isEntranceType(entranceType) &&
+    enabledEntranceTypes(gameMap, mode).includes(entranceType)
+      ? findMapV2(Number(route.params.layoutId), mode, gameMapId)
       : undefined;
-  const entrance = layout
-    ? findEntranceV2(layout, route.params.entrance as EntranceType)
-    : undefined;
+  const entrance =
+    layout && isEntranceType(entranceType)
+      ? findEntranceV2(layout, entranceType)
+      : undefined;
   tracker.navigate(
     layout && entrance
       ? {
@@ -53,8 +80,16 @@ function trackVisit() {
 }
 router.afterEach((to, _from, failure) => {
   if (!failure) {
+    clearSupersededNavigation();
     if (to.name === "catalog-v2") rememberCatalog(String(to.params.gameMapId), String(to.params.mode), String(to.params.entrance));
     trackVisit();
   }
 });
 document.addEventListener("visibilitychange", trackVisit);
+watch(
+  [mapsV2Loaded, mapsRouteRetrying],
+  ([loaded, retrying]) => {
+    if (loaded && !retrying && !navigationSuperseded.value) trackVisit();
+  },
+  { flush: "sync" },
+);

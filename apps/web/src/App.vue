@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { formatUpdatedAt } from "@idv-map/shared";
+import { formatBeijingDateDot, formatUpdatedAt } from "@idv-map/shared";
 import OfflineCache from "./components/OfflineCache.vue";
 import { mapsV2UpdatedAt } from "./data/maps-v2";
 import { projectInfo } from "./data/project-info";
@@ -14,23 +14,11 @@ const isAppendix = computed(() =>
 const showProjectEntry = computed(() =>
   ["game-maps", "catalog-v2"].includes(String(route.name)),
 );
-const mapsUpdatedAt = computed(() => {
-  const value = mapsV2UpdatedAt.value;
-  if (!value) return "";
-  const date = new Date(
-    /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00+08:00` : value,
-  );
-  if (Number.isNaN(date.getTime())) return "时间未知";
-  const parts = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  return ["year", "month", "day"]
-    .map((type) => parts.find((part) => part.type === type)?.value)
-    .join(".");
-});
+const mapsUpdatedAt = computed(() =>
+  mapsV2UpdatedAt.value
+    ? formatBeijingDateDot(mapsV2UpdatedAt.value) || "时间未知"
+    : "",
+);
 
 const goHome = () => {
   router.push("/");

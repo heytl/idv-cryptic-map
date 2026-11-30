@@ -8,6 +8,8 @@ export const mapsV2UpdatedAt = ref(config.updatedAt);
 export const mapsV2Version = ref(config.dataVersion);
 export const gameMaps = reactive<PublicGameMap[]>(config.gameMaps);
 export const mapsV2Error = ref('');
+export const mapsV2Loading = ref(false);
+export const mapsV2Loaded = ref(true);
 export async function ensureMapsV2() { return true; }
 export function findMapV2(id: number, mode?: GameMode, gameMapId?: string) {
   return mapsV2.find(map => map.id === id && (!mode || map.mode === mode) && (!gameMapId || map.gameMapId === gameMapId));

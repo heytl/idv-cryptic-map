@@ -84,13 +84,59 @@ defineExpose({ requestFloor, cancelMotion });
 
 // ---- 页内全屏 ----
 const isFullscreen = ref(false);
+const closeBtnEl = ref<HTMLButtonElement | null>(null);
+const fullscreenBtnEl = ref<HTMLButtonElement | null>(null);
 
 async function toggleFullscreen() {
-  isFullscreen.value = !isFullscreen.value;
-  // 视口大小发生变化，重新自适应计算居中
+  const next = !isFullscreen.value;
+  isFullscreen.value = next;
+  // 视口大小发生变化，重新自适应计算居中并同步焦点到新的显式交互按钮
   await nextTick();
   zoom.reset(true);
+  if (next) closeBtnEl.value?.focus();
+  else fullscreenBtnEl.value?.focus();
 }
+
+watch(isFullscreen, (open, _prev, onCleanup) => {
+  if (!open || typeof window === 'undefined') return;
+  const onKeydown = (e: KeyboardEvent) => {
+    if (document.querySelector('dialog[open]')) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      void toggleFullscreen();
+      return;
+    }
+    if (e.key === 'Tab' && viewportEl.value) {
+      const focusables = Array.from(
+        viewportEl.value.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])',
+        ),
+      ).filter(
+        (el) =>
+          el.getClientRects().length > 0 &&
+          getComputedStyle(el).visibility !== 'hidden',
+      );
+      if (!focusables.length) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const current = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!current || !viewportEl.value.contains(current) || current === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!current || !viewportEl.value.contains(current) || current === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+  window.addEventListener('keydown', onKeydown);
+  onCleanup(() => window.removeEventListener('keydown', onKeydown));
+});
 
 // 点击图片外部（即视口黑边背景）退出全屏
 function onViewportClick(e: MouseEvent) {
@@ -107,12 +153,16 @@ function onViewportClick(e: MouseEvent) {
     ref="viewportEl"
     class="map-viewport"
     :class="{ 'in-page-fullscreen': isFullscreen, 'floor-settling': settling }"
+    :role="isFullscreen ? 'dialog' : undefined"
+    :aria-modal="isFullscreen ? 'true' : undefined"
+    :aria-label="isFullscreen ? '全屏查看地图' : undefined"
     @click="onViewportClick"
   >
     <!-- 全屏关闭按钮 -->
     <button
+      ref="closeBtnEl"
       class="fullscreen-close-btn"
-      title="退出全屏"
+      title="退出全屏" aria-label="退出全屏"
       @click.stop="toggleFullscreen"
     >
       &times;
@@ -141,13 +191,14 @@ function onViewportClick(e: MouseEvent) {
     <!-- 地图浮动工具栏 -->
     <div class="map-floating-controls">
       <button
+        v-if="!isFullscreen"
+        ref="fullscreenBtnEl"
         class="tool-btn fullscreen-btn"
         title="全屏查看"
         aria-label="全屏查看"
         @click.stop="toggleFullscreen"
       >
         <svg
-          v-if="!isFullscreen"
           class="fullscreen-icon-expand"
           viewBox="0 0 24 24"
           width="18"
@@ -162,23 +213,6 @@ function onViewportClick(e: MouseEvent) {
           <path d="M9 21H3v-6"></path>
           <path d="M21 3l-7 7"></path>
           <path d="M3 21l7-7"></path>
-        </svg>
-        <svg
-          v-else
-          class="fullscreen-icon-compress"
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M4 14h6v6"></path>
-          <path d="M20 10h-6V4"></path>
-          <path d="M14 10l7-7"></path>
-          <path d="M10 14l-7 7"></path>
         </svg>
       </button>
       <button
@@ -226,8 +260,9 @@ function onViewportClick(e: MouseEvent) {
       </button>
       <button
         class="tool-btn zoom-in-btn"
-        title="放大地图"
-        aria-label="放大地图"
+        :disabled="!zoom.canZoomIn.value"
+        :title="zoom.canZoomIn.value ? '放大地图' : '已放到最大'"
+        :aria-label="zoom.canZoomIn.value ? '放大地图' : '已放到最大'"
         @click.stop="zoom.zoomByFactor(ZOOM_CONFIG.buttonZoomFactor)"
       >
         <svg
@@ -246,8 +281,9 @@ function onViewportClick(e: MouseEvent) {
       </button>
       <button
         class="tool-btn zoom-out-btn"
-        title="缩小地图"
-        aria-label="缩小地图"
+        :disabled="!zoom.canZoomOut.value"
+        :title="zoom.canZoomOut.value ? '缩小地图' : '已缩到最小'"
+        :aria-label="zoom.canZoomOut.value ? '缩小地图' : '已缩到最小'"
         @click.stop="zoom.zoomByFactor(1 / ZOOM_CONFIG.buttonZoomFactor)"
       >
         <svg
@@ -272,6 +308,7 @@ function onViewportClick(e: MouseEvent) {
 .map-wrapper { transition: none; overflow: hidden; position: absolute; }
 .map-floating-controls { top: 8px; right: 8px; gap: 6px; }
 .tool-btn { width: 40px; height: 40px; }
+.tool-btn:disabled { opacity: 0.4; cursor: not-allowed; pointer-events: auto; }
 .map-viewport { touch-action: none; overscroll-behavior: contain; }
 .floor-track, .current-floor-window, .floor-neighbor { position: absolute; inset: 0; }
 .floor-track { will-change: transform; }

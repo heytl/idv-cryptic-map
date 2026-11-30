@@ -1,13 +1,10 @@
 <script setup lang="ts">
-import { useRouter } from "vue-router";
-import { gameMaps, mapsV2, mapsV2Error, ensureMapsV2 } from "../data/maps-v2";
+import { useRoute, useRouter } from "vue-router";
+import { gameMaps, mapsV2, mapsV2Error, mapsV2Loading } from "../data/maps-v2";
 import { preferredCatalogPath } from "../catalogPreferences";
+import { retryMapsRoute } from "../v2Navigation";
+const route = useRoute();
 const router = useRouter();
-async function retry() {
-  await ensureMapsV2();
-  const path = preferredCatalogPath(gameMaps);
-  if (path) router.replace(path);
-}
 </script>
 <template>
   <main class="view-panel active">
@@ -32,9 +29,9 @@ async function retry() {
           </button>
         </div>
         <p v-if="!gameMaps.length" role="status">
-          {{ mapsV2Error || "暂时没有已发布地图。" }}
+          {{ mapsV2Loading ? "正在加载地图…" : mapsV2Error || "暂时没有已发布地图。" }}
         </p>
-        <button v-if="mapsV2Error" class="gothic-btn" @click="retry">
+        <button v-if="mapsV2Error || mapsV2Loading" type="button" class="gothic-btn" :disabled="mapsV2Loading" @click="retryMapsRoute(router, route)">
           重新加载
         </button>
       </div>
@@ -62,5 +59,9 @@ async function retry() {
 .game-map-choice span {
   font-size: 14px;
   opacity: 0.8;
+}
+.gothic-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 </style>

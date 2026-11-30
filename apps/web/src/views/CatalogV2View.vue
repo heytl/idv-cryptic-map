@@ -19,8 +19,10 @@ import {
   mapsV2,
   gameMaps,
   mapsV2Error,
+  mapsV2Loading,
   type CatalogFilterV2,
 } from "../data/maps-v2";
+import { retryMapsRoute } from "../v2Navigation";
 
 const route = useRoute();
 const router = useRouter();
@@ -140,7 +142,7 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
   <main id="catalog-v2-view" class="view-panel active">
     <div class="parchment-card">
       <div class="card-inner">
-        <div class="catalog-controls">
+        <div v-if="gameMaps.length > 0" class="catalog-controls">
         <CatalogConditions :game-map-id="gameMapId" :mode="mode" :entrance="entranceType" @apply="applyConditions" />
         <div class="v2-filter-toolbar catalog-layout-toolbar" aria-label="地图筛选">
           <div
@@ -172,7 +174,8 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
                 class="tab-btn"
                 :class="{ active: activeFilter === item.value }"
                 :aria-pressed="activeFilter === item.value"
-                @click="navigate(mode, entranceType, item.value)"
+                :title="activeFilter === item.value ? '再次点击取消筛选，显示全部布局' : `筛选：${item.label}`"
+                @click="navigate(mode, entranceType, activeFilter === item.value ? undefined : item.value)"
               >
                 <span class="filter-option-label">{{ item.label }}</span><span
                   v-if="activeFilter === item.value"
@@ -194,9 +197,28 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
             :entrance="card.entrance"
           />
         </div>
-        <p v-if="cards.length === 0" class="v2-empty">
-          {{ mapsV2Error || "当前筛选下暂无已发布布局。" }}
-        </p>
+        <div v-if="cards.length === 0" class="v2-empty">
+          <p class="v2-empty-text" role="status">
+            {{ mapsV2Loading ? "正在加载地图…" : mapsV2Error || (activeFilter !== 'all' ? "当前筛选下暂无已发布布局。" : "当前入口下暂无已发布布局。") }}
+          </p>
+          <button
+            v-if="mapsV2Error || mapsV2Loading"
+            type="button"
+            class="tab-btn v2-empty-action"
+            :disabled="mapsV2Loading"
+            @click="retryMapsRoute(router, route)"
+          >
+            重新加载
+          </button>
+          <button
+            v-else-if="activeFilter !== 'all'"
+            type="button"
+            class="tab-btn v2-empty-action"
+            @click="navigate(mode, entranceType)"
+          >
+            显示全部布局
+          </button>
+        </div>
       </div>
     </div>
   </main>
@@ -211,6 +233,9 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
 .catalog-layout-toolbar .v2-filter-label { padding-top: 10px; }
 .catalog-layout-toolbar .v2-direction-buttons { flex: 1; min-width: 0; flex-wrap: wrap; }
 .catalog-layout-toolbar .v2-direction-buttons .tab-btn { flex: 0 1 auto; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+.v2-empty-text { margin: 0; }
+.v2-empty-action { margin-top: 12px; display: inline-flex; align-items: center; }
+.v2-empty-action:disabled { opacity: 0.6; cursor: wait; }
 @media (max-width: 768px) {
   .catalog-controls { column-gap: 6px; row-gap: 4px; margin-bottom: 10px; }
   .catalog-layout-toolbar .v2-direction-buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--filter-min-width)), 1fr)); align-items: stretch; gap: 6px; }

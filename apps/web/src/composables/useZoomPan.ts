@@ -4,7 +4,7 @@
 // clampScale/clampPosition 边界钳制、fitScale 自适应铺满
 // ==========================================================================
 import { clampPosition as clampAxis, fitScale as computeFitScale, rotatedSize, rotationOffset, type QuarterTurn } from "@idv-map/shared";
-import { onBeforeUnmount, onMounted, reactive, type Ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, type Ref } from 'vue';
 import { createFloorSwipe } from './floorSwipe';
 
 // 缩放配置：最小/最大缩放均为相对“自适应铺满比例(fitScale)”的倍数
@@ -336,5 +336,8 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
     }
   });
 
-  return { state, reset, rotateMap, zoomByFactor };
+  const canZoomIn = computed(() => state.scale < state.fitScale * ZOOM_CONFIG.maxScaleRatio - 1e-4);
+  const canZoomOut = computed(() => state.scale > state.fitScale * ZOOM_CONFIG.minScaleRatio + 1e-4);
+
+  return { state, canZoomIn, canZoomOut, reset, rotateMap, zoomByFactor };
 }

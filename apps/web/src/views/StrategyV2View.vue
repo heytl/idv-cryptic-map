@@ -5,6 +5,7 @@ import {
   resolveFloorSource,
   ENTRANCE_LABELS,
   enabledEntranceTypes,
+  catalogFilterTitle,
   type EntranceType,
   type FloorType,
   type GameMode,
@@ -20,8 +21,12 @@ import {
   entranceFilterLabelV2,
   findEntranceV2,
   findMapV2,
+  mapsV2Error,
+  mapsV2Loaded,
+  mapsV2Loading,
 } from "../data/maps-v2";
 import { navState } from "../navState";
+import { mapsRouteRetrying, navigationSuperseded, retryMapsRoute } from "../v2Navigation";
 
 const referenceDialog = ref<HTMLDialogElement | null>(null);
 const viewer = ref<InstanceType<typeof MapViewport> | null>(null);
@@ -61,12 +66,21 @@ const map = computed(() =>
 const entrance = computed(() =>
   map.value ? findEntranceV2(map.value, entranceType.value) : undefined,
 );
+const currentGameMap = computed(() =>
+  gameMaps.find((m) => m.id === route.params.gameMapId),
+);
 const enabledEntrances = computed(() => {
-  const enabled = enabledEntranceTypes(gameMaps.find(m => m.id === route.params.gameMapId), mode.value);
+  const enabled = enabledEntranceTypes(currentGameMap.value, mode.value);
   return (
     map.value?.entrances.filter((item) => enabled.includes(item.type)) ?? []
   );
 });
+const entranceFilterTitleText = computed(() =>
+  catalogFilterTitle(entranceType.value, currentGameMap.value, mode.value),
+);
+const entranceFilterText = computed(() =>
+  entrance.value ? entranceFilterLabelV2(entrance.value) : "",
+);
 const floors = computed(() =>
   map.value ? availableFloors(map.value) : [DEFAULT_FLOOR],
 );
@@ -84,7 +98,15 @@ const floorIndex = computed(() => floors.value.indexOf(floor.value));
 const floorSources = computed(() => map.value ? floors.value.map(item => resolveFloorSource(map.value!, item)!) : []);
 
 watchEffect(() => {
-  if (route.name === "map-v2" && (!map.value || !entrance.value))
+  if (
+    route.name === "map-v2" &&
+    mapsV2Loaded.value &&
+    !mapsV2Error.value &&
+    !mapsV2Loading.value &&
+    !mapsRouteRetrying.value &&
+    !navigationSuperseded.value &&
+    (!map.value || !entrance.value)
+  )
     router.replace("/maps");
 });
 
@@ -117,8 +139,10 @@ function goBack() {
       <div class="map-title-container">
         <h2 class="map-title">{{ map.displayName }}</h2>
         <span class="map-direction-badge"
-          >{{ entrance.typeLabel }} ·
-          {{ entranceFilterLabelV2(entrance) }}</span
+          >{{ entrance.typeLabel
+          }}<template v-if="entranceFilterText">
+            · {{ entranceFilterText }}</template
+          ></span
         >
       </div>
       <div class="floor-toggle-wrapper">
@@ -140,19 +164,17 @@ function goBack() {
               />
               <div class="scan-line"></div>
             </div>
-            <div class="sidebar-info-box">
-              <div class="info-item">
-                <span class="label">{{
-                  entrance.type === "front" ? "通道类型:" : "入口方向:"
-                }}</span>
-                <span class="value">{{ entranceFilterLabelV2(entrance) }}</span>
+            <div v-if="entranceFilterText || map.remarks" class="sidebar-info-box">
+              <div v-if="entranceFilterText" class="info-item">
+                <span class="label">{{ entranceFilterTitleText }}:</span>
+                <span class="value">{{ entranceFilterText }}</span>
               </div>
-              <div class="info-item">
+              <div v-if="map.remarks" class="info-item">
                 <span class="label">特征备注:</span
                 ><span class="value handwriting">{{ map.remarks }}</span>
               </div>
             </div>
-            <div class="v2-entrance-switch">
+            <div v-if="enabledEntrances.length > 1" class="v2-entrance-switch">
               <button
                 v-for="item in enabledEntrances"
                 :key="item.id"
@@ -160,7 +182,7 @@ function goBack() {
                 :class="{ active: item.type === entranceType }"
                 @click="setEntrance(item.type)"
               >
-                {{ ENTRANCE_LABELS[item.type] }}
+                {{ item.typeLabel || ENTRANCE_LABELS[item.type] || item.type }}
               </button>
             </div>
             <LegendBox />
@@ -172,6 +194,34 @@ function goBack() {
         <MapViewport :key="map.id" ref="viewer" :image-url="imageUrl" :region="region" :sources="floorSources" :floor-index="floorIndex" @change-floor="setFloor(floors[$event]!)" @floor-motion="trackFloorMotion" />
       </section>
     </div>
+  </main>
+  <main v-else-if="mapsV2Error || mapsV2Loading" id="strategy-v2-view" class="view-panel active">
+    <section class="parchment-card strategy-load-state">
+      <div class="card-inner">
+        <div class="v2-empty">
+          <p class="v2-empty-text" role="status">
+            {{ mapsV2Loading ? "正在加载地图…" : mapsV2Error }}
+          </p>
+          <div class="strategy-load-actions">
+            <button
+              type="button"
+              class="tab-btn v2-empty-action"
+              :disabled="mapsV2Loading"
+              @click="retryMapsRoute(router, route)"
+            >
+              重新加载
+            </button>
+            <button
+              type="button"
+              class="tab-btn v2-empty-action"
+              @click="router.push('/maps')"
+            >
+              返回选图
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 </template>
 
@@ -187,6 +237,9 @@ function goBack() {
 .reference-trigger { padding: 6px 10px; border: 0; box-shadow: none; background: transparent; }
 .detail-container { display: flex; flex: 1; min-height: 0; gap: 0; }
 .map-main-panel { flex: 1; min-width: 0; min-height: 0; }
+.strategy-load-state { margin: 24px auto; width: min(560px, calc(100% - 32px)); }
+.strategy-load-actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.strategy-load-actions .v2-empty-action:disabled { opacity: 0.6; cursor: wait; }
 .map-main-panel :deep(.map-viewport) { min-height: 0; border: 0; border-radius: 0; }
 .map-main-panel :deep(.vignette-overlay) { display: none; }
 .reference-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(360px, 100%); max-width: 100%; height: var(--strategy-viewport-height, 100vh); max-height: var(--strategy-viewport-height, 100vh); overflow: auto; border: 0; padding: 16px; }

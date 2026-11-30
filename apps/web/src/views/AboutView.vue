@@ -181,8 +181,8 @@ async function copyWebsite() {
 
     <section class="credits-section open-source-info" aria-labelledby="open-source-title">
       <div>
-        <h2 id="open-source-title">开源与反馈</h2>
-        <p>本项目开源免费，欢迎 Star 与反馈。<a
+        <h2 id="open-source-title">开源说明</h2>
+        <p>本项目开源免费，欢迎 Star 与提出改进建议。<a
             :href="projectInfo.repository"
             target="_blank"
             rel="noopener noreferrer"
