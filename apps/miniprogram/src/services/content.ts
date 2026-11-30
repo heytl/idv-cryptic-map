@@ -10,7 +10,7 @@ export const content = createContentClient(() => new Promise((resolve, reject) =
     url: `${apiOrigin}/maps-v6.json`, method: "GET", timeout: 15000,
     success: response => {
       if (response.statusCode === 200) resolve(resolvePublicMediaUrls(response.data, `${apiOrigin}/maps-v6.json`));
-      else reject(new Error(`地图加载失败（${response.statusCode}），请稍后重试`));
+      else reject(new Error(response.statusCode === 404 ? "地图数据暂未就绪，请稍后再试" : "地图服务暂时不可用，请稍后重试"));
     },
     fail: cause => {
       console.error("[content] request failed", apiOrigin, cause.errMsg);

@@ -99,8 +99,9 @@ function openConditions() {
   draftMap.value = gameMapId.value; draftMode.value = mode.value; conditionsOpen.value = true;
 }
 function applyConditions(next: EntranceType) {
+  const changed = draftMap.value !== gameMapId.value || draftMode.value !== mode.value || next !== entrance.value;
   gameMapId.value = draftMap.value; mode.value = draftMode.value; entrance.value = next;
-  filter.value = "";
+  if (changed) filter.value = "";
   conditionsOpen.value = false;
   catalogPreferences.remember({ gameMapId: gameMapId.value, mode: mode.value, entrance: entrance.value });
 }
@@ -138,7 +139,7 @@ onBeforeUnmount(dispose);
       <view v-if="config" class="paper">
         <view class="paper-inner">
           <view class="catalog-toolbar">
-            <button class="condition-summary" aria-label="选择地图、模式和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
+            <button class="condition-summary" aria-label="选择地图、难度和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
               <text>{{ mapName }} · {{ MODE_LABELS[mode] }} · {{ ENTRANCE_LABELS[entrance] }}</text><view class="chevron" />
             </button>
             <view class="density" :class="{ 'compact-active': compact }" role="group" aria-label="卡片密度切换">
@@ -151,7 +152,7 @@ onBeforeUnmount(dispose);
             <text class="filter-label">{{ entryDefinition?.filterLabel }}</text>
             <view class="filter-options" :style="{ '--filter-min-width': `${filterMinWidth}px` }">
               <button :class="{ selected: !filter }" hover-class="filter-pressed" :aria-pressed="!filter" @tap="filter = ''"><view class="filter-face">全部<text v-if="!filter" class="count">({{ cards.length }})</text></view></button>
-              <button v-for="item in filters" :key="item.value" :class="{ selected: filter === item.value }" hover-class="filter-pressed" :aria-pressed="filter === item.value" @tap="filter = item.value"><view class="filter-face">{{ item.label }}<text v-if="filter === item.value" class="count">({{ cards.length }})</text></view></button>
+              <button v-for="item in filters" :key="item.value" :class="{ selected: filter === item.value }" hover-class="filter-pressed" :aria-pressed="filter === item.value" @tap="filter = filter === item.value ? '' : item.value"><view class="filter-face">{{ item.label }}<text v-if="filter === item.value" class="count">({{ cards.length }})</text></view></button>
             </view>
             <view class="filter-measure" aria-hidden="true">
               <view v-for="item in filterMeasurements" :key="item.value" class="filter-face filter-measure-face">{{ item.label }}<text class="count">({{ item.count }})</text></view>
@@ -164,7 +165,7 @@ onBeforeUnmount(dispose);
               <text v-if="!compact" class="card-direction">{{ item.entry.typeLabel }} · {{ entranceFilterLabelV2(item.entry) }}</text>
             </button>
           </view>
-          <view v-if="!cards.length" class="status">暂无符合条件的地图，请切换筛选条件</view>
+          <view v-if="!cards.length" class="status"><text>{{ filter ? "当前筛选下暂无符合条件的布局" : "当前入口下暂无已发布布局" }}</text><button v-if="filter" @tap="filter = ''">显示全部布局</button></view>
         </view>
       </view>
       <view class="catalog-footer">
@@ -184,8 +185,8 @@ onBeforeUnmount(dispose);
           <text v-if="config.gameMaps.length === 1" class="single-map">{{ config.gameMaps[0]?.name }}</text>
           <view v-else class="condition-options"><button v-for="map in config.gameMaps" :key="map.id" :class="{ selected: draftMap === map.id }" :aria-pressed="draftMap === map.id" @tap="draftMap = map.id">{{ map.name }}</button></view>
         </view>
-        <view class="condition-field"><text class="field-label">模式</text><text v-if="modes.length === 1" class="single-map">{{ MODE_LABELS[modes[0]!] }}</text><view v-else class="condition-options"><button v-for="item in modes" :key="item" :class="{ selected: draftMode === item }" :aria-pressed="draftMode === item" @tap="draftMode = item">{{ MODE_LABELS[item] }}<text v-if="draftMode === item" class="check">✓</text></button></view></view>
-        <view class="condition-field"><text class="field-label">入口</text><view class="condition-options"><button v-for="item in entrances" :key="item" @tap="applyConditions(item)">{{ ENTRANCE_LABELS[item] }}</button></view></view>
+        <view class="condition-field"><text class="field-label">难度</text><text v-if="modes.length === 1" class="single-map">{{ MODE_LABELS[modes[0]!] ?? modes[0] }}</text><view v-else class="condition-options"><button v-for="item in modes" :key="item" :class="{ selected: draftMode === item }" :aria-pressed="draftMode === item" @tap="draftMode = item">{{ MODE_LABELS[item] ?? item }}<text v-if="draftMode === item" class="check">✓</text></button></view></view>
+        <view class="condition-field"><text class="field-label">入口</text><view class="condition-options"><button v-for="item in entrances" :key="item" :class="{ selected: draftMap === gameMapId && draftMode === mode && entrance === item }" :aria-pressed="draftMap === gameMapId && draftMode === mode && entrance === item" @tap="applyConditions(item)">{{ ENTRANCE_LABELS[item] ?? item }}<text v-if="draftMap === gameMapId && draftMode === mode && entrance === item" class="check">✓</text></button></view></view>
       </scroll-view>
     </view>
   </view>

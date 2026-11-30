@@ -19,7 +19,7 @@ it("does not replace valid session data with a malformed refresh", async () => {
   const request = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce({ schemaVersion: 3 });
   const client = createContentClient(request);
   expect(await client.load()).toBe(initial);
-  await expect(client.load(true)).rejects.toThrow("地图数据格式不兼容");
+  await expect(client.load(true)).rejects.toThrow("地图数据版本已更新");
   expect(await client.load()).toBe(initial);
 });
 it("reconciles preview files only for successful fresh, validated content", async () => {
@@ -29,7 +29,7 @@ it("reconciles preview files only for successful fresh, validated content", asyn
   const client = createContentClient(request, loaded);
   await client.load(); await client.load();
   expect(loaded).toHaveBeenCalledTimes(1);
-  await expect(client.load(true)).rejects.toThrow("地图数据格式不兼容");
+  await expect(client.load(true)).rejects.toThrow("地图数据版本已更新");
   expect(loaded).toHaveBeenCalledTimes(1);
   await client.load(true);
   expect(loaded).toHaveBeenLastCalledWith(updated);

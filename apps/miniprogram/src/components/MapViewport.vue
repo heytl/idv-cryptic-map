@@ -346,9 +346,9 @@ module.exports = { configure: configure, start: start, move: move, end: end, can
     </view>
     <view v-if="loading" class="message">正在加载地图…</view>
     <view v-else-if="error" class="message"><text>{{ error }}</text><button @tap="retryImage">重试</button></view>
-    <button v-if="focused" class="fullscreen-close tool-button" hover-class="tool-pressed" aria-label="关闭全屏查看" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon name="close" :size="20" /></view></button>
+    <button v-if="focused" class="fullscreen-close tool-button" hover-class="tool-pressed" aria-label="退出全屏" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon name="close" :size="20" /></view></button>
     <view v-if="image && fit > 0 && !error" class="tools" :class="{ focused, sliding }">
-      <button class="tool-button" hover-class="tool-pressed" :aria-label="focused ? '退出全屏' : '全屏查看'" :aria-pressed="focused" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon :name="focused ? 'compress' : 'expand'" /></view></button>
+      <button v-if="!focused" class="tool-button" hover-class="tool-pressed" aria-label="全屏查看" :aria-pressed="focused" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon name="expand" /></view></button>
       <button class="tool-button" hover-class="tool-pressed" aria-label="顺时针旋转90度" @tap="rotate"><view class="tool-surface"><UiIcon name="rotate" /></view></button>
       <button class="tool-button" hover-class="tool-pressed" aria-label="重置并居中" @tap="reset"><view class="tool-surface"><UiIcon name="reset" /></view></button>
       <button class="tool-button" hover-class="tool-pressed" aria-label="放大地图" @tap="zoom(1.3)"><view class="tool-surface"><UiIcon name="plus" /></view></button>

@@ -35,7 +35,7 @@ function centerCurrent() {
   if(box) scrollLeft.value=Math.max(0,box.left-(scrollWidth.value-box.width)/2);
 }
 function measureTabs() {
-  if (!instance?.proxy || disposed) return;
+  if (!instance?.proxy || disposed || floors.value.length <= 1) return;
   uni.createSelectorQuery().in(instance.proxy).select('.floor-scroll').boundingClientRect().select('.floor-track').boundingClientRect().selectAll('.floor-tab').boundingClientRect().exec((result: any[]) => {
     if(disposed || !result[0] || !result[1] || !Array.isArray(result[2])) return;
     scrollWidth.value=result[0].width;
@@ -109,7 +109,7 @@ onBeforeUnmount(() => { disposed = true; });
     <view v-if="loading" class="status">正在加载地图…</view>
     <view v-else-if="error" class="status"><text>{{ error }}</text><button @tap="load">重试</button><button @tap="back">返回目录</button></view>
     <template v-else-if="layout && source">
-      <view v-if="!focused" class="header">
+      <view v-if="!focused && floors.length > 1" class="header">
         <scroll-view class="floor-scroll" scroll-x :scroll-left="scrollLeft" :show-scrollbar="false"><view class="floor-track"><view class="floor-indicator" :style="indicatorStyle" aria-hidden="true"/><button v-for="(item,index) in floors" :key="item" class="floor-tab" :class="{active:highlightedFloor===index}" :data-floor="item" :aria-pressed="floor===item" hover-class="floor-pressed" @tap="selectFloor(item)"><view class="floor-face">{{floorLabel(layout,item)}}</view></button></view></scroll-view>
       </view>
       <view class="map-panel"><MapViewport ref="viewer" :source="source" :sources="floorSources" :floor-index="floorIndex" :focused="focused" :align-top="floor === DEFAULT_FLOOR && !focused" @toggle-focus="toggleFocus" @switch-floor="switchFloor" @floor-transition="floorTransition" @preview="previewFloors" @ready="mapReady = $event" @interaction="mapInteracting = $event" @activity="imagePreview?.activity()" /></view>

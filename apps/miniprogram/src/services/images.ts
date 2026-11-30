@@ -21,7 +21,7 @@ export function createImageCache(limit = 8) {
 
 export const imageCache = createImageCache();
 export function imageErrorMessage(detail: string): string {
-  if (/domain|域名|url not in/i.test(detail)) return "图片域名未配置，请检查微信后台的合法域名设置";
+  if (/domain|域名|url not in/i.test(detail)) return "当前图片暂无法加载，请稍后重试或联系反馈";
   if (/timeout|timed out/i.test(detail)) return "地图图片加载超时，请检查网络后重试";
   return "地图图片加载失败，请检查网络后重试";
 }
