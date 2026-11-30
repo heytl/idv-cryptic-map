@@ -63,7 +63,12 @@ export function createAuth(db, key) {
     for (const [ip, bucket] of attempts) if (bucket.until <= now) attempts.delete(ip);
     const ip = req.socket.remoteAddress || 'unknown';
     const bucket = attempts.get(ip) || { count: 0, until: now + windowMs };
-    if (bucket.count >= 10) { fail(429, '尝试次数过多，请稍后再试', { 'Retry-After': String(Math.ceil((bucket.until - now) / 1000)) }); return true; }
+    if (bucket.count >= 10) {
+      const waitSeconds = Math.max(1, Math.ceil((bucket.until - now) / 1000));
+      const waitText = waitSeconds >= 60 ? `约 ${Math.ceil(waitSeconds / 60)} 分钟` : `${waitSeconds} 秒`;
+      fail(429, `尝试次数过多，请 ${waitText} 后再试`, { 'Retry-After': String(waitSeconds) });
+      return true;
+    }
     bucket.count++; attempts.set(ip, bucket);
     if (!formLogin && !req.headers['content-type']?.startsWith('application/json')) { fail(415, '请求格式不支持'); return true; }
     if (Number(req.headers['content-length']) > 2048) { fail(413, '请求内容过长'); return true; }

@@ -1,10 +1,24 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MapConfigV3 } from "@idv-map/shared/dynamic";
 import { normalizeMapConfigV4, purgeGameMap } from "@idv-map/shared";
-import { fetchConfigV2, saveConfigV2 } from "./api-v2";
-import { loadV2, markDirtyV2, saveImmediateV2, saveV2, storeV2 } from "./store-v2";
+import { ApiError } from "./http";
+import { fetchConfigV2, restoreConfigV2, saveConfigV2 } from "./api-v2";
+import {
+  loadV2,
+  markDirtyV2,
+  removeLayoutV2,
+  restoreBackupV2,
+  saveImmediateV2,
+  saveV2,
+  storeV2,
+  undoRemoveLayoutV2,
+} from "./store-v2";
 
-vi.mock("./api-v2", () => ({ fetchConfigV2: vi.fn(), saveConfigV2: vi.fn() }));
+vi.mock("./api-v2", () => ({
+  fetchConfigV2: vi.fn(),
+  saveConfigV2: vi.fn(),
+  restoreConfigV2: vi.fn(),
+}));
 const fixture = (): MapConfigV3 => normalizeMapConfigV4({
   schemaVersion: 3, version: 4, updatedAt: "2026-01-01",
   gameMaps: [{ id: "example", name: "示例", sort: 10, published: false }],
@@ -14,6 +28,7 @@ const fixture = (): MapConfigV3 => normalizeMapConfigV4({
   })),
 });
 beforeEach(() => { vi.clearAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it("saves a difficulty visibility change without rewriting unrelated layout metadata or sort order", async () => {
   const original = fixture();
@@ -145,4 +160,143 @@ it("immediately purges the map and linked layouts without submitting a layout dr
   expect(storeV2.maps[0]!.remarks).toBe("未提交备注");
   expect(storeV2.maps.every(l => l.deletedAt && !l.published)).toBe(true);
   expect(storeV2.dirty).toBe(true);
+});
+
+it("tracks server-retired layout ids separately from immediate actions so local undo stays available until saveV2", async () => {
+  await setup();
+  const target = storeV2.maps[0]!;
+  target.deletedAt = "2026-01-03T00:00:00.000Z";
+  target.published = false;
+  markDirtyV2();
+  expect(await saveImmediateV2(addDifficulty)).toBeNull();
+  expect(storeV2.version).toBe(5);
+  expect(storeV2.retiredLayoutIds).not.toContain(target.id);
+  expect(storeV2.dirty).toBe(true);
+
+  expect(await saveV2()).toBeNull();
+  expect(storeV2.version).toBe(6);
+  expect(storeV2.retiredLayoutIds).toContain(target.id);
+});
+
+it("keeps store-level lastRemoved across view unmounts and clears it on saveV2 or loadV2", async () => {
+  await setup();
+  const target = storeV2.maps[0]!;
+  target.published = true;
+  removeLayoutV2(target);
+  expect(storeV2.lastRemoved).toMatchObject({ mapId: target.id, wasPublished: true });
+  expect(target.deletedAt).toBeTruthy();
+
+  expect(await saveImmediateV2(addDifficulty)).toBeNull();
+  expect(storeV2.lastRemoved?.mapId).toBe(target.id);
+
+  const restored = undoRemoveLayoutV2();
+  expect(restored?.mapId).toBe(target.id);
+  expect(target.deletedAt).toBeUndefined();
+  expect(target.published).toBe(true);
+  expect(storeV2.lastRemoved).toBeNull();
+
+  removeLayoutV2(target);
+  expect(await saveV2()).toBeNull();
+  expect(storeV2.lastRemoved).toBeNull();
+});
+
+it("blocks concurrent saves during backup restore, applies returned config, and clears loaded if fallback reload fails", async () => {
+  const original = await setup();
+  storeV2.maps[0]!.displayName = "草稿修改";
+  markDirtyV2();
+  expect(await restoreBackupV2("backups-v4/snapshot-v3.json")).toMatch(/未保存/);
+  expect(restoreConfigV2).not.toHaveBeenCalled();
+
+  await setup();
+  const fetchCountBefore = vi.mocked(fetchConfigV2).mock.calls.length;
+  let finishRestore!: (config: MapConfigV3) => void;
+  vi.mocked(restoreConfigV2).mockImplementationOnce(
+    () => new Promise<MapConfigV3>((resolve) => { finishRestore = resolve; }),
+  );
+  const pendingRestore = restoreBackupV2("backups-v4/snapshot-v3.json");
+  expect(storeV2.restoring).toBe(true);
+  expect(await saveV2()).toMatch(/正在保存或恢复/);
+  expect(await saveImmediateV2(addDifficulty)).toMatch(/正在保存或恢复/);
+  expect(await restoreBackupV2("backups-v4/snapshot-v2.json")).toMatch(/正在保存或恢复/);
+  expect(saveConfigV2).not.toHaveBeenCalled();
+
+  finishRestore({ ...original, version: 9 });
+  expect(await pendingRestore).toBeNull();
+  expect(storeV2.restoring).toBe(false);
+  expect(storeV2.version).toBe(9);
+  expect(storeV2.dirty).toBe(false);
+  expect(storeV2.loaded).toBe(true);
+  expect(vi.mocked(fetchConfigV2)).toHaveBeenCalledTimes(fetchCountBefore);
+
+  vi.mocked(restoreConfigV2).mockResolvedValueOnce(undefined as unknown as MapConfigV3);
+  vi.mocked(fetchConfigV2).mockRejectedValueOnce(new Error("网络断开"));
+  expect(await restoreBackupV2("backups-v4/snapshot-v2.json")).toContain("重新读取配置失败");
+  expect(storeV2.loaded).toBe(false);
+  expect(storeV2.restoring).toBe(false);
+});
+
+it("reloads formal config when 2xx restore response cannot be parsed or normalized, and preserves workspace on 4xx/5xx failure", async () => {
+  const actualApi = await vi.importActual<typeof import("./api-v2")>("./api-v2");
+  const original = fixture();
+  vi.mocked(fetchConfigV2).mockResolvedValue(original);
+  await loadV2();
+
+  // 1. Real request layer receives HTTP 200 with empty body -> invalid_response (2xx) -> reload syncs v10.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 200 })));
+  vi.mocked(restoreConfigV2).mockImplementationOnce((key, expectedVersion) =>
+    actualApi.restoreConfigV2(key, expectedVersion),
+  );
+  vi.mocked(fetchConfigV2).mockResolvedValueOnce({ ...original, version: 10 });
+  expect(await restoreBackupV2("backups-v4/snapshot-v10.json")).toBeNull();
+  expect(storeV2.version).toBe(10);
+  expect(storeV2.loaded).toBe(true);
+
+  // 2. Real request layer receives HTTP 200 malformed JSON and fallback reload fails -> loaded becomes false.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response("{invalid-json", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    ),
+  );
+  vi.mocked(restoreConfigV2).mockImplementationOnce((key, expectedVersion) =>
+    actualApi.restoreConfigV2(key, expectedVersion),
+  );
+  vi.mocked(fetchConfigV2).mockRejectedValueOnce(new Error("读取失败"));
+  expect(await restoreBackupV2("backups-v4/snapshot-v11.json")).toContain("重新读取配置失败");
+  expect(storeV2.loaded).toBe(false);
+
+  // 3. Re-load v10, then HTTP 200 payload passes shallow check but fails applyLoadedConfig normalization -> reload syncs v12.
+  vi.mocked(fetchConfigV2).mockResolvedValueOnce({ ...original, version: 10 });
+  await loadV2();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ version: 12, updatedAt: "2026-01-01", gameMaps: null, layouts: [null] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    ),
+  );
+  vi.mocked(restoreConfigV2).mockImplementationOnce((key, expectedVersion) =>
+    actualApi.restoreConfigV2(key, expectedVersion),
+  );
+  vi.mocked(fetchConfigV2).mockResolvedValueOnce({ ...original, version: 12 });
+  expect(await restoreBackupV2("backups-v4/snapshot-v12.json")).toBeNull();
+  expect(storeV2.version).toBe(12);
+  expect(storeV2.loaded).toBe(true);
+
+  // 4. Server rejects restore with 409 -> does not trigger fallback reload and keeps existing loaded workspace.
+  const callsBeforeReject = vi.mocked(fetchConfigV2).mock.calls.length;
+  vi.mocked(restoreConfigV2).mockRejectedValueOnce(
+    new ApiError(409, "version_conflict", "已有更新保存"),
+  );
+  expect(await restoreBackupV2("backups-v4/snapshot-v13.json")).toBe("已有更新保存");
+  expect(vi.mocked(fetchConfigV2)).toHaveBeenCalledTimes(callsBeforeReject);
+  expect(storeV2.version).toBe(12);
+  expect(storeV2.loaded).toBe(true);
 });
