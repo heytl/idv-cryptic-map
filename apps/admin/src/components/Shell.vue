@@ -37,6 +37,7 @@ const viewFromHash = () => {
   return sections.some((item) => item.key === key) ? key : "layouts";
 };
 const view = ref(viewFromHash());
+const contentRef = ref<InstanceType<typeof NLayoutContent> | null>(null);
 const narrow = useIsNarrow();
 const drawerOpen = ref(false);
 watch(narrow, (isNarrow) => {
@@ -110,10 +111,12 @@ const menuOptions = computed<MenuOption[]>(() =>
 
 function selectView(key: string): void {
   if (storeV2.restoring) return;
+  const changed = view.value !== key;
   view.value = key;
   drawerOpen.value = false;
   if (window.location.hash !== `#${key}`)
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${key}`);
+  if (changed) contentRef.value?.scrollTo({ top: 0 });
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
@@ -172,8 +175,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <n-layout has-sider class="admin-layout">
-    <n-layout-sider v-if="!narrow" bordered :width="236" :native-scrollbar="false" content-style="display: flex; flex-direction: column; min-height: 100dvh;" class="admin-sidebar">
+  <n-layout has-sider class="admin-layout" content-style="height: 100%; overflow: hidden;">
+    <n-layout-sider v-if="!narrow" bordered :width="236" :native-scrollbar="false" content-style="display: flex; flex-direction: column; min-height: 100%;" class="admin-sidebar">
       <div class="brand-lockup">
         <div class="brand-mark" aria-hidden="true">
           <svg class="brand-mark-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -195,7 +198,7 @@ onBeforeUnmount(() => {
       </div>
     </n-layout-sider>
 
-    <n-layout class="admin-main-layout">
+    <n-layout class="admin-main-layout" content-style="display: flex; flex-direction: column; height: 100%; overflow: hidden;">
       <n-layout-header bordered class="admin-topbar">
         <div class="topbar-heading">
           <div class="topbar-title-row">
@@ -268,7 +271,7 @@ onBeforeUnmount(() => {
         </n-drawer-content>
       </n-drawer>
 
-      <n-layout-content class="admin-content" :native-scrollbar="false">
+      <n-layout-content ref="contentRef" class="admin-content" :native-scrollbar="false">
         <div class="content-inner">
           <n-alert v-if="sessionExpired" type="warning" style="margin-bottom: 16px">
             登录已过期，当前草稿仍保留。<a href="/admin/login" target="_blank" rel="noopener">在新标签页重新登录</a>后可继续操作。
