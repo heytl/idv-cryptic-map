@@ -279,7 +279,7 @@ export function normalizeMapConfigV4(value: unknown): MapConfigV4 {
   if (value.schemaVersion === 3)
     return migrateOfficialIdentity(migrateV3ToV4(value as MapConfigV3));
   const normalized = migrateOfficialIdentity(migrateEntranceFilters(value as MapConfigV4));
-  const check = validateMapConfigV4(normalized);
+  const check = validateNormalizedMapConfigV4(normalized);
   if (!check.valid)
     throw new Error(check.errors.join('\n'));
   return normalized;
@@ -369,6 +369,17 @@ export function validateMapConfigV4(value: unknown): {
     return { valid: false, errors: ['配置集合或引用结构无效'] };
   }
 }
+function validateNormalizedMapConfigV4(value: unknown): {
+  valid: boolean;
+  errors: string[];
+} {
+  try {
+    return validateMapConfigV4Unchecked(value);
+  }
+  catch {
+    return { valid: false, errors: ['配置集合或引用结构无效'] };
+  }
+}
 function validateMapConfigV4Unchecked(value: unknown): {
   valid: boolean;
   errors: string[];
@@ -437,21 +448,27 @@ function validateMapConfigV4Unchecked(value: unknown): {
   }
   const layoutIds = new Set<number>(), entranceIds = new Set<string>();
   const entryDefs = new Map(c.entranceTypes.map(e => [e.id, e]));
+  const floorSets = new Map<MapDifficulty, Set<string>>();
+  const asset = (a: unknown, role: MediaRole) => obj(a) && mediaKey(a.key, role, '.webp');
   for (const l of c.layouts) {
-    if (!obj(l) || !Number.isSafeInteger(l.id) || layoutIds.has(l.id) || (l.baseOnly !== undefined && l.baseOnly !== true) || typeof l.modeLocked !== 'boolean' || typeof l.published !== 'boolean' || !Number.isFinite(l.sort) || !['name', 'displayName', 'remarks'].every(k => typeof (l as any)[k] === 'string') || !l.name?.trim() || !l.displayName?.trim()) {
+    if (!obj(l) || !Number.isSafeInteger(l.id) || layoutIds.has(l.id) || (l.baseOnly !== undefined && l.baseOnly !== true) || typeof l.modeLocked !== 'boolean' || typeof l.published !== 'boolean' || !Number.isFinite(l.sort) || typeof l.name !== 'string' || typeof l.displayName !== 'string' || typeof l.remarks !== 'string' || !l.name.trim() || !l.displayName.trim()) {
       errors.push('布局身份或元数据无效');
       continue;
     }
     layoutIds.add(l.id);
-    const d = difficultyFor(maps.get(l.gameMapId), l.mode);
+    const map = maps.get(l.gameMapId);
+    const d = difficultyFor(map, l.mode);
     if (!d || !obj(l.floorImages) || !Array.isArray(l.entrances)) {
       errors.push(`布局 ${l.id} 的关联或素材集合无效`);
       continue;
     }
-    if ((maps.get(l.gameMapId)?.purgedAt && (!l.deletedAt || l.published)) || (d.deletedAt && !l.deletedAt))
+    if ((map?.purgedAt && (!l.deletedAt || l.published)) || (d.deletedAt && !l.deletedAt))
       errors.push(`布局 ${l.id} 关联的地图或难度已移除`);
-    const floors = new Set(['full', ...d.floors.map(f => f.id)]);
-    const asset = (a: unknown, role: MediaRole) => obj(a) && mediaKey(a.key, role, '.webp');
+    let floors = floorSets.get(d);
+    if (!floors) {
+      floors = new Set(['full', ...d.floors.map(f => f.id)]);
+      floorSets.set(d, floors);
+    }
     if (l.presentation !== undefined && !validPresentation(l.presentation, floors, 'Key', mediaKey))
       errors.push(`布局 ${l.id} 的矢量地图无效`);
     if (l.layeredSource !== undefined && !validLayeredSource(l))
@@ -544,12 +561,13 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string, svgBase = base
   const maps = new Map(c.gameMaps.filter(m => m.published && !m.deletedAt).map(m => [m.id, m]));
   const types = new Map(c.entranceTypes.map(e => [e.id, e]));
   const ready = new Map<string, Set<string>>();
+  const visibleFloorSets = new Map<MapDifficulty, Set<string>>();
   const layouts: PublicLayoutV6[] = [];
   for (const l of sorted(c.layouts)) {
     const m = maps.get(l.gameMapId), d = difficultyFor(m, l.mode);
     if (!m || !d || !d.visible || d.deletedAt || !l.published || l.deletedAt || !l.floorImages.full)
       continue;
-    const enabled = enabledEntranceTypes(m, l.mode);
+    const enabled = d.entranceRules.enabled;
     const entrances = l.entrances.filter(e => enabled.includes(e.type) && completeEntrance(e)).sort((a, b) => enabled.indexOf(a.type) - enabled.indexOf(b.type)).map(e => {
       const def = types.get(e.type)!;
       const vector = e.vector;
@@ -561,29 +579,59 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string, svgBase = base
     if (!entrances.length && !(includeBaseMaps && l.baseOnly))
       continue;
     const key = `${m.id}/${d.difficultyId}`;
-    if (!ready.has(key))
-      ready.set(key, new Set());
-    entrances.forEach(e => ready.get(key)!.add(e.type));
-    const ids = new Set(['full', ...d.floors.filter(f => f.visible && !f.deletedAt).map(f => f.id)]);
-    const regions = Object.fromEntries(Object.entries(l.floorRegions?.regions ?? {}).filter(([id]) => ids.has(id)));
-    const horizontal = l.presentation?.full?.horizontal, vertical = l.presentation?.full?.vertical;
-    const vectorFloors = Object.entries(l.presentation?.floors ?? {}).flatMap(([id, view]) =>
-      ids.has(id) && view ? [[id, publicView(view)] as const] : []);
-    const presentation: PublicLayoutPresentationV6 = {
-      ...(horizontal || vertical ? { full: { ...(horizontal ? { horizontal: publicView(horizontal) } : {}), ...(vertical ? { vertical: publicView(vertical) } : {}) } } : {}),
-      ...(vectorFloors.length ? { floors: Object.fromEntries(vectorFloors) } : {}),
-    };
+    let readySet = ready.get(key);
+    if (!readySet) {
+      readySet = new Set();
+      ready.set(key, readySet);
+    }
+    for (const e of entrances) readySet.add(e.type);
+    let ids = visibleFloorSets.get(d);
+    if (!ids) {
+      ids = new Set(['full']);
+      for (const f of d.floors) if (f.visible && !f.deletedAt) ids.add(f.id);
+      visibleFloorSets.set(d, ids);
+    }
+    let floorRegions: PublicLayoutV6['floorRegions'];
+    if (l.floorRegions) {
+      const regions: Record<string, PixelRect> = {};
+      let hasRegion = false;
+      for (const id in l.floorRegions.regions) {
+        if (ids.has(id)) {
+          regions[id] = l.floorRegions.regions[id]!;
+          hasRegion = true;
+        }
+      }
+      if (hasRegion) {
+        floorRegions = {
+          sourceUrl: url(l.floorImages.full), imageWidth: l.floorRegions.imageWidth, imageHeight: l.floorRegions.imageHeight, regions
+        };
+      }
+    }
+    let presentation: PublicLayoutPresentationV6 | undefined;
+    if (l.presentation) {
+      const horizontal = l.presentation.full?.horizontal, vertical = l.presentation.full?.vertical;
+      const vectorFloors = l.presentation.floors
+        ? Object.entries(l.presentation.floors).flatMap(([id, view]) => ids.has(id) && view ? [[id, publicView(view)] as const] : [])
+        : [];
+      if (horizontal || vertical || vectorFloors.length) {
+        presentation = {
+          ...(horizontal || vertical ? { full: { ...(horizontal ? { horizontal: publicView(horizontal) } : {}), ...(vertical ? { vertical: publicView(vertical) } : {}) } } : {}),
+          ...(vectorFloors.length ? { floors: Object.fromEntries(vectorFloors) } : {}),
+        };
+      }
+    }
+    const floorImages: Record<string, { url: string }> = {};
+    for (const id in l.floorImages) {
+      const a = l.floorImages[id];
+      if (ids.has(id) && a) floorImages[id] = { url: url(a) };
+    }
     layouts.push({
       ...(l.baseOnly ? { baseOnly: true as const } : {}),
       ...(l.officialNumber ? { officialNumber: l.officialNumber } : {}),
       id: l.id, gameMapId: l.gameMapId, mode: l.mode, name: l.name, displayName: l.displayName, remarks: l.remarks, sort: l.sort, legacyNames: l.legacyNames ?? [],
-      floorImages: Object.fromEntries(Object.entries(l.floorImages).filter(([id, a]) => ids.has(id) && a).map(([id, a]) => [id, { url: url(a!) }])),
-      ...(presentation.full || presentation.floors ? { presentation } : {}),
-      ...(Object.keys(regions).length && l.floorRegions ? {
-        floorRegions: {
-          sourceUrl: url(l.floorImages.full), imageWidth: l.floorRegions.imageWidth, imageHeight: l.floorRegions.imageHeight, regions
-        }
-      } : {}), entrances
+      floorImages,
+      ...(presentation ? { presentation } : {}),
+      ...(floorRegions ? { floorRegions } : {}), entrances
     });
   }
   const usedModes = new Set(layouts.map(l => l.mode)), usedTypes = new Set(layouts.flatMap(l => l.entrances.map(e => e.type)));
