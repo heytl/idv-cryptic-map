@@ -12,6 +12,7 @@ import {
   exportContent,
   maintenance,
   preserveIdentities,
+  restoreContent,
   saveContent,
 } from "../packages/server/src/content";
 import type {
@@ -41,6 +42,133 @@ beforeEach(() => {
   };
 });
 describe("portable content service", () => {
+  it("releases a soft-deleted layout's route while retaining its historical identity", async () => {
+    const [owner, replacement] = current.layouts.filter(layout => layout.published && !layout.deletedAt && layout.mode==='hard');
+    const identity = { officialNumber:'16', officialLayoutId:'103016' };
+    Object.assign(owner!,identity);
+    const removed = structuredClone(current);
+    const retired = removed.layouts.find(layout => layout.id === owner!.id)!;
+    retired.deletedAt = '2026-12-09T00:00:00.000Z';
+    retired.published = false;
+    const afterRemoval = await saveContent(repo, storage, removed, current.version);
+
+    const rebound = structuredClone(afterRemoval);
+    Object.assign(rebound.layouts.find(layout => layout.id === replacement!.id)!,identity);
+    const saved = await saveContent(repo, storage, rebound, afterRemoval.version);
+    expect(saved.layouts.find(layout => layout.id === owner!.id)).toMatchObject(identity);
+    const published = toPublicMapConfigV6(saved, 'https://media.test');
+    expect(published.layouts.filter(layout => layout.officialNumber === '16').map(layout => layout.id))
+      .toEqual([replacement!.id]);
+
+    const undo = structuredClone(saved);
+    delete undo.layouts.find(layout => layout.id === owner!.id)!.deletedAt;
+    await expect(saveContent(repo, storage, undo, saved.version)).rejects.toThrow(/官方短链 .* 冲突/);
+  });
+
+  it("restores an older route owner while tombstoning a post-snapshot owner of the same route", async () => {
+    const owner = current.layouts.find(layout => layout.published && !layout.deletedAt && layout.mode==='hard')!;
+    const identity = { officialNumber:'16', officialLayoutId:'103016' };
+    Object.assign(owner,identity);
+    const snapshot = structuredClone(current);
+    const legacy = snapshot.layouts.find(layout => layout.id === owner.id)!;
+    delete legacy.officialNumber;
+    delete legacy.officialLayoutId;
+    Object.assign(legacy, { official: { difficulty:'3', number:'103016' } });
+    const next = structuredClone(current);
+    const previous = next.layouts.find(layout => layout.id === owner.id)!;
+    delete previous.officialNumber;
+    delete previous.officialLayoutId;
+    const replacement = {
+      ...structuredClone(owner), id: 920016, name: 'replacement',
+      entrances: owner.entrances.map(entrance => ({ ...entrance, id: `replacement-${entrance.id}` })),
+    };
+    next.layouts.push(replacement);
+    const saved = await saveContent(repo, storage, next, current.version);
+    repo.readBackup = async () => structuredClone(snapshot);
+    const restored = await restoreContent(repo, storage, 'official-backup', saved.version);
+    expect(restored.layouts.find(layout => layout.id === replacement.id)).toMatchObject({
+      deletedAt: expect.any(String), ...identity, published: false,
+    });
+    expect(toPublicMapConfigV6(restored, 'https://media.test').layouts
+      .filter(layout => layout.officialNumber === '16').map(layout => layout.id)).toEqual([owner.id]);
+  });
+
+  it("persists official binding, rejects duplicate owners and malformed writes, and exports an unbound layout", async () => {
+    const draft = structuredClone(current);
+    const [target, other] = draft.layouts.filter(layout => layout.published && !layout.deletedAt && layout.mode==='hard');
+    const identity = { officialNumber:'16', officialLayoutId:'103016' };
+    Object.assign(target!,identity);
+    let saved = await saveContent(repo, storage, draft, current.version);
+    expect((await exportContent(repo, storage)).config.layouts.find(layout => layout.id === target!.id)).toMatchObject(identity);
+    const published = toPublicMapConfigV6(saved, 'https://media.test').layouts.find(layout => layout.id === target!.id);
+    expect(published?.officialNumber).toBe('16');
+    expect(published).not.toHaveProperty('officialLayoutId');
+
+    const conflict = structuredClone(saved);
+    Object.assign(conflict.layouts.find(layout => layout.id === other!.id)!,identity);
+    await expect(saveContent(repo, storage, conflict, saved.version)).rejects.toThrow(
+      new RegExp(`官方布局号 103016 冲突.*#${target!.id}.*#${other!.id}`));
+    for (const invalid of [
+      { ...identity, number: '016' }, { ...identity, number: '0' }, { ...identity, season: 'S01' },
+      { ...identity, difficulty: '5' }, { difficulty: '4', number: '107016' },
+    ]) {
+      const malformed = structuredClone(saved);
+      Object.assign(malformed.layouts.find(layout => layout.id === target!.id)!, { official: invalid });
+      await expect(saveContent(repo, storage, malformed, saved.version)).rejects.toMatchObject({ code: 'invalid_official_identity' });
+    }
+    for (const alter of [
+      (config: MapConfigV3) => { delete config.gameMaps.find(map=>map.id===target!.gameMapId)!.season; },
+      (config: MapConfigV3) => { delete config.difficulties.find(mode=>mode.id===target!.mode)!.officialCode; },
+      (config: MapConfigV3) => { config.difficulties.find(mode=>mode.id==='nightmare')!.officialCode='3'; },
+      (config: MapConfigV3) => { config.gameMaps.push({ ...config.gameMaps[0]!, id:'duplicate-season', published:false }); },
+      (config: MapConfigV3) => { config.layouts.find(layout=>layout.id===target!.id)!.officialLayoutId='107016'; },
+    ]) {
+      const invalid = structuredClone(saved);
+      alter(invalid);
+      await expect(saveContent(repo, storage, invalid, saved.version)).rejects.toMatchObject({ code:'invalid_config' });
+    }
+    const change = structuredClone(saved);
+    const changing = change.layouts.find(layout => layout.id === target!.id)!;
+    delete changing.officialNumber;
+    changing.officialLayoutId='103017';
+    saved = await saveContent(repo, storage, change, saved.version);
+    expect(saved.layouts.find(layout => layout.id === target!.id)).toMatchObject({ officialNumber:'17',officialLayoutId:'103017' });
+    const unbind = structuredClone(saved);
+    const unbound = unbind.layouts.find(layout => layout.id === target!.id)!;
+    delete unbound.officialNumber;
+    delete unbound.officialLayoutId;
+    saved = await saveContent(repo, storage, unbind, saved.version);
+    expect(toPublicMapConfigV6(saved, 'https://media.test').layouts.find(layout => layout.id === target!.id)).not.toHaveProperty('officialNumber');
+  });
+
+  it('preserves layout identity across base-only release, withdrawal and promotion', async () => {
+    const config = structuredClone(current);
+    const guide = config.layouts.find(l => l.published && l.entrances.some(e => e.image && !e.deletedAt))!;
+    const layout = { ...structuredClone(guide), id: 910001, modeLocked: false, baseOnly: true as const, entrances: [] };
+    config.layouts.push(layout);
+    let saved = await saveContent(repo, storage, config, current.version);
+    const revision = saved.version;
+    const visible = () => toPublicMapConfigV6(current, 'https://media.test', 'https://media.test', true).layouts.some(l => l.id === layout.id);
+    expect(visible()).toBe(true);
+    expect(toPublicMapConfigV6(current, 'https://media.test').layouts.some(l => l.id === layout.id)).toBe(false);
+    let next = structuredClone(saved);
+    next.layouts.at(-1)!.published = false;
+    saved = await saveContent(repo, storage, next, revision);
+    expect(visible()).toBe(false);
+    await expect(saveContent(repo, storage, config, revision)).rejects.toMatchObject({ code: 'version_conflict' });
+    next = structuredClone(saved);
+    next.layouts.at(-1)!.published = true;
+    saved = await saveContent(repo, storage, next, saved.version);
+    expect(visible()).toBe(true);
+    next = structuredClone(saved);
+    const promoted = next.layouts.at(-1)!;
+    delete promoted.baseOnly;
+    await expect(saveContent(repo, storage, next, saved.version)).rejects.toMatchObject({ code: 'invalid_publication' });
+    promoted.entrances = guide.entrances.map((e, i) => ({ ...e, id: 'base-entry-' + i }));
+    saved = await saveContent(repo, storage, next, saved.version);
+    expect(toPublicMapConfigV6(saved, 'https://media.test').layouts.some(l => l.id === layout.id)).toBe(true);
+    await expect(saveContent(repo, storage, config, saved.version)).rejects.toMatchObject({ code: 'invalid_publication' });
+  });
   it('purges a recycled map and its layouts while retaining identities and media for historical statistics', async () => {
     const candidate = structuredClone(current), map = candidate.gameMaps[0];
     expect(() => purgeGameMap(candidate, map.id)).toThrow('回收站');

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { NAlert, NButton, NCard, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NPageHeader, NSelect, NSpace, NSwitch, NTable, NTabPane, NTabs, NTag, useDialog, useMessage } from 'naive-ui';
-import { definitionReferences, formatUpdatedAt, purgeGameMap, type Definition, type EntranceFilter, type GameMap, type FloorDefinition, type MapDifficulty, type MapConfigV3 } from '@idv-map/shared/dynamic';
+import { definitionReferences, formatUpdatedAt, officialConfigIssues, purgeGameMap, validOfficialSeason, type Definition, type EntranceFilter, type GameMap, type FloorDefinition, type MapDifficulty, type MapConfigV3 } from '@idv-map/shared/dynamic';
 import { storeV2, markDirtyV2, saveImmediateV2 } from '../store-v2';
 import { useIsNarrow } from '../ui';
 import DictionaryManager from './DictionaryManager.vue';
@@ -42,15 +42,36 @@ function commitMap() {
   const draft = mapDraft.value;
   if (!draft) return;
   if (!draft.name.trim() || !Number.isFinite(draft.sort)) { mapError.value = '请填写地图名称和有效排序'; return; }
-  if (newMap.value) {
-    storeV2.gameMaps.push({ ...draft, name: draft.name.trim() });
-    selectedId.value = draft.id;
-  } else {
-    const map = storeV2.gameMaps.find(m => m.id === draft.id)!;
-    Object.assign(map, { name: draft.name.trim(), sort: draft.sort, published: draft.published });
+  const season = draft.season?.trim() || undefined;
+  if (season !== undefined && !validOfficialSeason(season)) { mapError.value = '请输入有效官方赛季，如 S1'; return; }
+  const map = storeV2.gameMaps.find(m => m.id === draft.id);
+  const item = { ...draft, name: draft.name.trim(), season };
+  if (season === undefined) delete item.season;
+  const gameMaps = storeV2.gameMaps.filter(m => m.id !== item.id).concat(item);
+  const issues = officialConfigIssues(storeV2.maps, { gameMaps, difficulties: storeV2.difficulties });
+  const affected = storeV2.maps.filter(l => l.gameMapId === draft.id && !l.deletedAt && l.officialNumber).length;
+  const apply = () => {
+    if (map) {
+      Object.assign(map, { name: item.name, sort: item.sort, published: item.published });
+      if (season === undefined) delete map.season;
+      else map.season = season;
+    }
+    else { storeV2.gameMaps.push(item); selectedId.value = item.id; }
+    mapDraft.value = null;
+    markDirtyV2();
+  };
+  if (map && map.season !== season && affected) {
+    dialog.warning({ title: '修改官方赛季', content: issues.length
+      ? `涉及 ${affected} 个布局短链。${issues.join('；')}`
+      : `此改动会影响 ${affected} 个布局的官方短链。`,
+      positiveText: '确认修改', negativeText: '取消',
+      positiveButtonProps: { disabled: issues.length > 0 },
+      onPositiveClick: () => { if (!issues.length) apply(); },
+    });
+    return;
   }
-  mapDraft.value = null;
-  markDirtyV2();
+  if (issues.length) { mapError.value = issues.join('；'); return; }
+  apply();
 }
 async function saveMapAction(map: GameMap, change: (config: MapConfigV3, target: GameMap) => void, success: string) {
   const source: GameMap = JSON.parse(JSON.stringify(map));
@@ -97,9 +118,12 @@ function removeDifficulty() {
   }
   dialog.warning({ title: '移除难度', content: `从「${selected.value!.name}」移除「${modeName(d.difficultyId)}」？`, positiveText: '移除', negativeText: '取消', onPositiveClick() { d.deletedAt = new Date().toISOString(); d.visible = false; markDirtyV2(); } });
 }
+function hasBaseLayout(mode: string) {
+  return storeV2.maps.some(layout => layout.gameMapId === selectedId.value && layout.mode === mode && layout.baseOnly && !layout.deletedAt);
+}
 function showDifficulty(value: boolean) {
   if (!difficulty.value) return;
-  if (value && !difficulty.value.entranceRules.enabled.length) { message.warning('请先在入口设置中配置一个开放入口'); return; }
+  if (value && !difficulty.value.entranceRules.enabled.length && !hasBaseLayout(difficulty.value.difficultyId)) { message.warning('请先在入口设置中配置一个开放入口'); return; }
   difficulty.value.visible = value; markDirtyV2();
 }
 function editFloor(floor?: FloorDefinition) {
@@ -137,7 +161,7 @@ function removeFloor(floor: FloorDefinition) {
 function usage(d: MapDifficulty, type: string) { return d.entranceRules.enabled.includes(type) ? 'open' : d.entranceRules.allowed.includes(type) ? 'recording' : 'unused'; }
 function setUsage(d: MapDifficulty, type: string, value: string) {
   if (value === 'unused' && storeV2.maps.some(l => !l.deletedAt && l.gameMapId === selectedId.value && l.mode === d.difficultyId && l.entrances.some(e => !e.deletedAt && e.type === type))) { message.warning('仍有布局引用此入口，可先设为仅录入'); return; }
-  if (value !== 'open' && d.visible && d.entranceRules.enabled.length === 1 && d.entranceRules.enabled[0] === type) { message.warning('请先隐藏此难度，或配置其他开放入口'); return; }
+  if (value !== 'open' && d.visible && !hasBaseLayout(d.difficultyId) && d.entranceRules.enabled.length === 1 && d.entranceRules.enabled[0] === type) { message.warning('请先隐藏此难度，或配置其他开放入口'); return; }
   d.entranceRules.enabled = d.entranceRules.enabled.filter(t => t !== type);
   d.entranceRules.allowed = d.entranceRules.allowed.filter(t => t !== type);
   if (value !== 'unused') d.entranceRules.allowed.push(type);
@@ -291,6 +315,7 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
             <article v-for="m in filteredMaps" :key="m.id" class="mobile-entity-card">
               <div class="mobile-entity-head">
                 <n-button text type="primary" class="mobile-entity-title" @click="openMap(m)">{{ m.name }}</n-button>
+                <n-tag v-if="m.season" size="small">{{ m.season }}</n-tag>
                 <n-tag size="small" :type="m.published ? 'success' : 'default'" :bordered="false">{{ m.published ? '已发布' : '草稿' }}</n-tag>
               </div>
               <div class="mobile-entity-meta">
@@ -308,7 +333,7 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
           <div v-else-if="filteredMaps.length" class="map-table-scroll"><n-table :bordered="false" class="map-list-table">
             <thead><tr><th>地图</th><th>已关联难度</th><th>布局</th><th>状态</th><th>操作</th></tr></thead>
             <tbody><tr v-for="m in filteredMaps" :key="m.id">
-              <td><n-button text type="primary" @click="openMap(m)">{{ m.name }}</n-button></td>
+              <td><n-button text type="primary" @click="openMap(m)">{{ m.name }}</n-button> <n-tag v-if="m.season" size="small">{{ m.season }}</n-tag></td>
               <td class="map-modes-cell">{{ m.difficulties.filter(d => !d.deletedAt).sort((a,b) => a.sort-b.sort).map(d => modeName(d.difficultyId)).join(' · ') || '—' }}</td>
               <td class="num-cell">{{ layoutCounts.get(m.id) ?? 0 }}</td><td><n-tag size="small" :type="m.published ? 'success' : 'default'" :bordered="false">{{ m.published ? '已发布' : '草稿' }}</n-tag></td>
               <td><n-space :size="8" :wrap="false"><n-button size="small" secondary :aria-label="`配置地图${m.name}`" @click="openMap(m)">配置</n-button><n-button size="small" quaternary :aria-label="`编辑地图${m.name}`" @click="editMap(m)">编辑</n-button><n-button size="small" quaternary type="error" :disabled="storeV2.saving" :aria-label="`回收地图${m.name}`" @click="recycle(m)">移入回收站</n-button></n-space></td>
@@ -383,6 +408,7 @@ const usages = [{ label: '不使用', value: 'unused' }, { label: '仅录入', v
     <n-modal :show="!!mapDraft" preset="card" :title="newMap ? '新增地图' : '编辑地图'" style="width:480px;max-width:calc(100vw - 32px)" :mask-closable="false" @update:show="value => { if (!value) mapDraft = null }">
       <n-form v-if="mapDraft" label-placement="top" @submit.prevent="commitMap">
         <n-form-item label="地图名称" required><n-input v-model:value="mapDraft.name" :input-props="{ 'aria-label': '地图名称' }" placeholder="请输入地图名称" autofocus /></n-form-item>
+        <n-form-item label="官方赛季"><n-input :value="mapDraft.season ?? ''" :input-props="{ 'aria-label': '官方赛季' }" placeholder="如 S1" @update:value="value => { if (mapDraft) mapDraft.season = value }" /></n-form-item>
         <n-form-item label="显示顺序"><n-input-number v-model:value="mapDraft.sort" :input-props="{ 'aria-label': '地图显示顺序' }" /></n-form-item>
         <n-form-item label="地图发布"><n-switch v-model:value="mapDraft.published" aria-label="地图发布" /></n-form-item>
         <p v-if="mapError" role="alert" class="form-error">{{ mapError }}</p>

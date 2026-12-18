@@ -7,14 +7,16 @@ import { createHash } from 'node:crypto';
 import { compatibilityCss } from './css.mjs';
 import { loadSource } from './source.mjs';
 import { imageQuality, prepareImage } from './media-profile.mjs';
+import { capturedMediaPath, collectPublicMediaRefs, rewriteMinitoolMedia } from './vector-media.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const here = resolve(root, 'scripts/minitool');
-const scratch = resolve(root, '.tmp/minitool');
-const out = resolve(root, 'dist/minitool');
+const localVerify = process.env.MINITOOL_LOCAL_VERIFY === '1';
+const scratch = resolve(root, localVerify ? '.tmp/minitool-local-verify' : '.tmp/minitool');
+const out = resolve(root, localVerify ? '.tmp/minitool-local-verify/artifact' : 'dist/minitool');
 // Vite clears this output only after its resolved target has been checked.
-if (relative(root, out).replaceAll('\\','/') !== 'dist/minitool') throw Error('Unsafe output directory');
-for (const directory of [resolve(root, 'dist'), out]) {
+if (relative(root, out).replaceAll('\\','/') !== (localVerify ? '.tmp/minitool-local-verify/artifact' : 'dist/minitool')) throw Error('Unsafe output directory');
+for (const directory of [resolve(root, localVerify ? '.tmp/minitool-local-verify' : 'dist'), out]) {
   try {
     if ((await lstat(directory)).isSymbolicLink() || !(await realpath(directory)).startsWith(await realpath(root))) throw Error('Linked output directory');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -22,22 +24,20 @@ for (const directory of [resolve(root, 'dist'), out]) {
 const require = createRequire(resolve(root, 'apps/web/package.json'));
 const git = (...args) => execFileSync('git', ['-c', `safe.directory=${root.replaceAll('\\','/')}`, ...args], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const { config, configBytes, configPath, mediaRoot, mediaReferences, publisher, snapshotSha, source } = await loadSource({ root, scratch, git, hash });
-
 const viteRequire = createRequire(require.resolve('vite/package.json'));
 const { build: bundle } = await import(pathToFileURL(viteRequire.resolve('esbuild')).href);
 const validation = await bundle({ entryPoints: [resolve(root, 'packages/shared/src/map-v4.ts')], bundle: true, platform: 'node', format: 'esm', write: false });
+await mkdir(scratch, { recursive: true });
 await writeFile(resolve(scratch, 'validate.mjs'), validation.outputFiles[0].contents);
 const { isPublicMapConfigV6 } = await import(pathToFileURL(resolve(scratch, 'validate.mjs')).href + '?t=' + Date.now());
-const validationConfig = structuredClone(config);
-for (const [item, key] of mediaReferences(validationConfig)) item[key] = new URL(item[key], 'https://snapshot.invalid').href;
-if (!isPublicMapConfigV6(validationConfig)) throw Error('Public V6 snapshot failed shared validation');
-const originalImages = new Set();
-for (const [item, key] of mediaReferences(config)) {
-  const path = item[key];
-  if (!/^\/media\/[a-f0-9]{64}\.webp$/.test(path)) throw Error('Media escapes snapshot: ' + path);
-  originalImages.add(path.slice(1));
+function validate(config, endpoint) {
+  if (config?.schemaVersion !== 6 || !Array.isArray(config.layouts)) throw Error('Expected public V6 config');
+  const normalized = rewriteMinitoolMedia(structuredClone(config), url =>
+    url.startsWith('/') && !url.startsWith('//') ? String(new URL(endpoint).origin) + url : url);
+  if (!isPublicMapConfigV6(normalized, true)) throw Error('Public V6 snapshot failed shared validation');
 }
+const { config, configBytes, configPath, mediaRoot, publisher, snapshotSha, source } = await loadSource({ root, scratch, git, hash, validate });
+const originalImages = new Set(collectPublicMediaRefs(config).map(([item, key]) => capturedMediaPath(item[key])));
 const quality = imageQuality(process.env.MINITOOL_IMAGE_QUALITY);
 const sharp = quality === null ? null : require('sharp');
 const prepared = new Map();
@@ -48,7 +48,7 @@ await Promise.all(Array.from({ length: 3 }, async () => {
     prepared.set(path, await prepareImage(await readFile(resolve(mediaRoot, path)), path, quality, sharp));
   }
 }));
-for (const [item, key] of mediaReferences(config)) item[key] = './assets/' + prepared.get(item[key].slice(1)).record.path;
+rewriteMinitoolMedia(config, url => './assets/' + prepared.get(capturedMediaPath(url)).record.path);
 const mediaProfile = { quality, resize: false, assets: [...prepared.values()].map(item => item.record).sort((a,b) => a.sourcePath.localeCompare(b.sourcePath)) };
 await writeFile(resolve(scratch, 'media-profile.json'), JSON.stringify(mediaProfile, null, 2) + '\n');
 const images = new Set(mediaProfile.assets.map(item => item.path));
@@ -68,7 +68,7 @@ await build({
     { find: '@idv-map/shared', replacement: resolve(root, 'packages/shared/src/index.ts') },
     { find: /^vue$/, replacement: require.resolve('vue/dist/vue.runtime.esm-bundler.js') },
   ] },
-  define: { __VUE_OPTIONS_API__: true, __VUE_PROD_DEVTOOLS__: false, __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false },
+  define: { __VUE_OPTIONS_API__: true, __VUE_PROD_DEVTOOLS__: false, __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false, 'import.meta.env.VITE_MINITOOL': true },
   plugins: [{
     name: 'minitool-adapter', enforce: 'pre',
     resolveId(id) { if (id === 'virtual:minitool-snapshot') return '\0minitool-snapshot'; },
@@ -90,24 +90,25 @@ await build({
       }
       if (path.endsWith('/apps/web/src/router.ts')) {
         transformed.add('router');
-        code = code.slice(0, code.indexOf('const tracker =')) + `router.afterEach((to, _from, failure) => { if (!failure && to.name === 'catalog-v2') rememberCatalog(String(to.params.gameMapId), String(to.params.mode), String(to.params.entrance)); });`;
+        code = code.slice(0, code.indexOf('const tracker ='));
         code = code.replace('import { createVisitTracker } from "./telemetry";', '');
       }
       if (path.endsWith('/apps/web/src/App.vue')) {
         transformed.add('app');
         code = once(code, 'import OfflineCache from "./components/OfflineCache.vue";', '', id);
-        code = once(code, '<OfflineCache v-if="route.params.gameMapId" />', '', id);
+        code = once(code, '<OfflineCache v-if="activeGameMapId" :game-map-id="activeGameMapId" />', '', id);
         // Remove the divider which belonged to the unavailable offline-download action.
-        code = code.replace(/<span\s+v-if="route.params.gameMapId"[\s\S]*?<\/span>/, '');
+        code = code.replace(/<span\s+v-if="activeGameMapId"[\s\S]*?<\/span>/, '');
       }
-      if (/\/apps\/web\/src\/(catalogPreferences\.ts|composables\/useDensity\.ts)$/.test(path)) {
+      if (/\/apps\/web\/src\/(catalogPreferences\.ts|routePreference\.ts|composables\/useDensity\.ts)$/.test(path)) {
         transformed.add('preferences:' + path.split('/').pop());
         code = inject('storage.ts', 'preferenceStorage, onPreferencesReady') + code.replaceAll('localStorage.', 'preferenceStorage.');
         if (path.endsWith('useDensity.ts')) code = once(code, 'const compact = ref(readPref());', 'const compact = ref(readPref());\nonPreferencesReady(() => { compact.value = readPref(); });', id);
       }
       if (/\/(FloorSwitchV2|MapViewport)\.vue$/.test(path)) {
         transformed.add('size:' + path.split('/').pop());
-        code = once(code, '<script setup lang="ts">', '<script setup lang="ts">\n' + inject('compat.ts', 'SizeObserver'), id).replaceAll('new ResizeObserver(', 'new SizeObserver(');
+        code = once(code, '<script setup lang="ts">', '<script setup lang="ts">\n' + inject('compat.ts', 'SizeObserver'), id);
+        code = once(code, 'new ResizeObserver(', 'new SizeObserver(', id);
         code = code.replace(/el\.scrollTo\(\{ left: (.*), behavior: 'auto' \}\)/, 'el.scrollLeft = $1');
       }
       if (path.endsWith('/apps/web/src/views/CatalogV2View.vue')) {
@@ -145,7 +146,7 @@ await build({
     },
   },
 });
-for (const expected of ['snapshot-loader','entry','router','app','about','size:FloorSwitchV2.vue','size:MapViewport.vue','size:CatalogV2View.vue','preferences:catalogPreferences.ts','preferences:useDensity.ts']) {
+for (const expected of ['snapshot-loader','entry','router','app','about','size:FloorSwitchV2.vue','size:MapViewport.vue','size:CatalogV2View.vue','preferences:catalogPreferences.ts','preferences:routePreference.ts','preferences:useDensity.ts']) {
   if (!transformed.has(expected)) throw Error('Missing minitool adapter: ' + expected);
 }
 for (const image of prepared.values()) {
@@ -188,7 +189,7 @@ const manifest = {
   imageBytes: (await Promise.all([...images].map(path => stat(resolve(out,'assets',path))))).reduce((sum,s) => sum+s.size,0),
   transformed: [...transformed].sort(), highConsumption: false,
   fontSavings,
-  mediaProfile: { quality, resize: false, manifest: '.tmp/minitool/media-profile.json', reencodedImages: mediaProfile.assets.filter(item => item.reencoded).length,
+  mediaProfile: { quality, resize: false, manifest: relative(root, resolve(scratch, 'media-profile.json')).replaceAll('\\','/'), reencodedImages: mediaProfile.assets.filter(item => item.reencoded).length,
     sourceBytes: mediaProfile.assets.reduce((sum,item) => sum + item.sourceBytes, 0), outputBytes: mediaProfile.assets.reduce((sum,item) => sum + item.bytes, 0) },
 };
 await writeFile(resolve(scratch, 'build.json'), JSON.stringify(manifest, null, 2) + '\n');

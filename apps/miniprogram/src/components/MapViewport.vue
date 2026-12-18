@@ -11,13 +11,18 @@ import { createMapGesture, type MapTouchEvent } from "../services/map-gestures";
 declare const floorMotion: Record<"configure" | "start" | "move" | "end" | "cancel", (...args: unknown[]) => void>;
 
 defineOptions({ options: { virtualHost: true } });
-const props = withDefaults(defineProps<{ source: FloorSource; sources: FloorSource[]; floorIndex: number; focused?: boolean; alignTop?: boolean }>(), { focused: false, alignTop: false });
+const props = withDefaults(defineProps<{ source: FloorSource; routeId?: string | null; sources: FloorSource[]; floorIndex: number; focused?: boolean; alignTop?: boolean }>(), { focused: false, alignTop: false });
 const emit = defineEmits<{ toggleFocus: []; switchFloor: [step: number]; floorTransition: [step: number]; preview: []; ready: [value: boolean]; interaction: [value: boolean]; activity: [] }>();
 const instance = getCurrentInstance();
 const viewport = ref({ width: 0, height: 0, left: 0, top: 0 });
 const image = shallowRef<LoadedImage>();
+const displayedSource = shallowRef<FloorSource>();
+let displayedRoute: string | null | undefined;
+let displayedFloorIndex: number | undefined;
 const error = ref("");
 const loading = ref(false);
+const adapting = ref(false);
+let adaptingTimer: ReturnType<typeof setTimeout> | undefined;
 const probes = shallowRef<{ id: number; url: string }[]>([]);
 const rotation = ref<QuarterTurn>(0);
 // Explicit commands only; finger movement stays entirely in the WXS view layer.
@@ -38,7 +43,7 @@ const nextSource = computed(() => props.sources[nextIndex.value]);
 const motionConfig = computed(() => ({ ...motionCommand.value, width: viewport.value.width, height: viewport.value.height,
   left: viewport.value.left, top: viewport.value.top,
   imageWidth: effective.value.width, imageHeight: effective.value.height, alignTop: props.alignTop && rotation.value === 0,
-  scale: commandedScale.value, revision: transformRevision.value,
+  scale: commandedScale.value, rotation: rotation.value, revision: transformRevision.value,
   busy: sliding.value, previous: !!previousSource.value, next: !!nextSource.value }));
 function moveTrack(offset: number, duration: number) {
   motionCommand.value = { serial: motionCommand.value.serial + 1, offset, duration };
@@ -63,7 +68,9 @@ function requestFloor(step: number) {
 }
 let requestId = 0;
 let disposed = false;
-const size = computed(() => props.source.region ?? image.value ?? { width: 0, height: 0 });
+const size = computed(() => displayedSource.value?.region ?? image.value ?? {
+  width: props.source.imageWidth ?? 0, height: props.source.imageHeight ?? 0,
+});
 const fit = computed(() => fitScale(size.value, viewport.value, rotation.value));
 const baseSize = computed(() => ({ width: size.value.width * fit.value, height: size.value.height * fit.value }));
 const effective = computed(() => rotatedSize(baseSize.value, rotation.value));
@@ -75,7 +82,8 @@ const clipStyle = computed(() => {
 });
 const imageStyle = computed(() => ({
   width: `${(image.value?.width ?? 0) * fit.value}px`, height: `${(image.value?.height ?? 0) * fit.value}px`,
-  left: `${-(props.source.region?.x ?? 0) * fit.value}px`, top: `${-(props.source.region?.y ?? 0) * fit.value}px`,
+  left: `${-(displayedSource.value?.region?.x ?? 0) * fit.value}px`,
+  top: `${-(displayedSource.value?.region?.y ?? 0) * fit.value}px`,
 }));
 
 function reset() {
@@ -138,54 +146,139 @@ function measure() {
     uni.createSelectorQuery().in(instance!.proxy).select(".viewport").boundingClientRect(result => {
       if (!disposed && result && !Array.isArray(result) && result.width && result.height &&
           (result.width !== viewport.value.width || result.height !== viewport.value.height || result.left !== viewport.value.left || result.top !== viewport.value.top)) {
-        viewport.value = { width: result.width, height: result.height, left: result.left ?? 0, top: result.top ?? 0 }; reset();
+        viewport.value = { width: result.width, height: result.height, left: result.left ?? 0, top: result.top ?? 0 };
+        if (sliding.value) cancelSlide();
       }
     }).exec();
   });
 }
 function retryImage() { imageCache.forget(props.source.url); fetchImage(); }
-function fetchImage() {
-  emit("ready", false);
-  ++requestId;
-  image.value = undefined; error.value = ""; loading.value = true; reset();
-  const cached = imageCache.get(props.source.url);
-  probes.value = cached ? [] : [{ id: requestId, url: props.source.url }];
-  if (cached) {
-    image.value = cached; loading.value = false; checkDimensions(); measure();
+function stopAdapting() {
+  clearTimeout(adaptingTimer);
+  adaptingTimer = undefined;
+  adapting.value = false;
+}
+function switchingDirection() {
+  const shown = displayedSource.value;
+  return Boolean(image.value && !error.value && displayedFloorIndex === props.floorIndex &&
+    shown?.orientation && props.source.orientation && shown.orientation !== props.source.orientation &&
+    displayedRoute === props.routeId && shown.hasRoute === props.source.hasRoute && shown.url !== props.source.url);
+}
+function clearDisplayed() {
+  image.value = undefined;
+  displayedSource.value = undefined;
+  displayedFloorIndex = undefined;
+}
+function fetchImage(keepTransform = false) {
+  const id = ++requestId;
+  const url = props.source.url;
+  stopAdapting();
+  probes.value = [];
+  if (displayedSource.value?.url === url && image.value && !error.value) {
+    syncDisplayedSource();
+    return;
   }
+  if (switchingDirection()) {
+    adaptingTimer = setTimeout(() => { adapting.value = true; }, 400);
+  } else {
+    emit("ready", false);
+    clearDisplayed();
+    error.value = "";
+    loading.value = true;
+    if (keepTransform) cancelSlide();
+    else reset();
+  }
+  const cached = imageCache.get(url);
+  if (cached) imageLoaded(id, url, cached.width, cached.height);
+  else probes.value = [{ id, url }];
 }
 function imageLoaded(id: number, url: string, width: number, height: number) {
   if (id !== requestId || disposed || url !== props.source.url) return;
-  try {
-    image.value = imageCache.remember(url, width, height);
-    checkDimensions(); measure();
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : "无法读取图片尺寸";
+  const source = { ...props.source };
+  const dimensionError = checkDimensions(source, { width, height });
+  if (dimensionError) {
+    imageFailed(id, url, dimensionError, dimensionError);
+    return;
   }
-  probes.value = []; loading.value = false;
+  let loaded: LoadedImage;
+  try {
+    loaded = imageCache.remember(url, width, height);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "无法读取图片尺寸";
+    imageFailed(id, url, message, message);
+    return;
+  }
+  const changedDirection = switchingDirection();
+  displayedRoute = props.routeId;
+  displayedSource.value = source;
+  displayedFloorIndex = props.floorIndex;
+  image.value = loaded;
+  probes.value = [];
+  error.value = "";
+  loading.value = false;
+  stopAdapting();
+  if (changedDirection) reset();
+  measure();
 }
-function imageFailed(id: number, url: string, detail: string) {
+function imageFailed(id: number, url: string, detail: string, message = imageErrorMessage(detail)) {
   if (id !== requestId || disposed || url !== props.source.url) return;
-  emit("ready", false);
-  imageCache.forget(url); probes.value = []; loading.value = false;
-  error.value = imageErrorMessage(detail);
+  stopAdapting();
+  imageCache.forget(url);
+  probes.value = [];
+  loading.value = false;
+  if (switchingDirection()) {
+    uni.showToast({ title: message, icon: "none" });
+  } else {
+    emit("ready", false);
+    clearDisplayed();
+    error.value = message;
+  }
   console.error("[MapViewport] image load failed", { url, detail });
 }
-function displayFailed(event: Event | { detail: { errMsg?: string } }) {
-  imageFailed(requestId, props.source.url, "detail" in event ? event.detail.errMsg ?? "Image decode failed" : "Image decode failed");
+function displayFailed(event: Event | { detail: { errMsg?: string }; currentTarget?: { dataset: { url?: string } } }) {
+  const url = displayedSource.value?.url;
+  if (!url || ("currentTarget" in event && event.currentTarget && "dataset" in event.currentTarget &&
+      event.currentTarget.dataset.url !== url)) return;
+  const detail = "detail" in event ? event.detail.errMsg ?? "Image decode failed" : "Image decode failed";
+  if (url === props.source.url) imageFailed(requestId, url, detail);
+  else {
+    imageCache.forget(url);
+    emit("ready", false);
+    clearDisplayed();
+    loading.value = true;
+  }
 }
 function displayLoaded() { if (!disposed && image.value && !error.value) emit("ready", true); }
-function checkDimensions() {
-  const source = props.source;
-  error.value = image.value && source.imageWidth && source.imageHeight &&
-    (source.imageWidth !== image.value.width || source.imageHeight !== image.value.height)
+function checkDimensions(source: FloorSource, loaded: Pick<LoadedImage, "width" | "height">) {
+  return ((source.imageWidth !== undefined && source.imageWidth !== loaded.width) ||
+    (source.imageHeight !== undefined && source.imageHeight !== loaded.height))
     ? "图片尺寸与楼层数据不一致，请返回并刷新地图" : "";
 }
-watch(() => props.source.url, fetchImage, { immediate: true });
-watch(() => [props.floorIndex, props.source.region, props.source.imageWidth, props.source.imageHeight], () => { checkDimensions(); reset(); });
+function syncDisplayedSource() {
+  const shown = displayedSource.value;
+  const source = props.source;
+  if (!shown || !image.value || shown.url !== source.url) return;
+  if (displayedFloorIndex === props.floorIndex && shown.region === source.region &&
+      shown.imageWidth === source.imageWidth && shown.imageHeight === source.imageHeight) return;
+  const message = checkDimensions(source, image.value);
+  if (message) {
+    imageFailed(requestId, source.url, message, message);
+    return;
+  }
+  displayedSource.value = { ...source };
+  displayedFloorIndex = props.floorIndex;
+  reset();
+}
+watch([() => props.source.url, () => props.floorIndex, () => props.source.orientation], (next, previous) => {
+  fetchImage(next[1] === previous?.[1] && next[2] === previous?.[2]);
+}, { immediate: true });
+watch(() => displayedSource.value?.url === props.source.url && displayedFloorIndex === props.floorIndex
+  ? props.source : undefined, source => {
+  if (source) syncDisplayedSource();
+});
 defineExpose({ measure, requestFloor, onScale, touchStart, touchMoved, touchEnd, touchCancel });
 onMounted(() => { measure(); uni.onWindowResize(measure); });
-onBeforeUnmount(() => { disposed = true; requestId++; clearTimeout(slideTimer); uni.offWindowResize(measure); });
+onBeforeUnmount(() => { disposed = true; requestId++; clearTimeout(slideTimer); stopAdapting(); uni.offWindowResize(measure); });
 </script>
 
 <script module="floorMotion" lang="wxs">
@@ -225,12 +318,21 @@ function configure(value, oldValue, owner) {
   if (!value) return;
   var state = owner.getState();
   state.config = value;
-  if (!oldValue || value.revision !== oldValue.revision || value.imageWidth !== oldValue.imageWidth ||
-      value.imageHeight !== oldValue.imageHeight || value.width !== oldValue.width || value.height !== oldValue.height) {
+  if (!oldValue || value.revision !== oldValue.revision) {
     state.active = false; state.edge = 0;
     state.scale = value.scale || 1;
     state.panX = (value.width - value.imageWidth * state.scale) / 2;
     state.panY = (value.height - value.imageHeight * state.scale) / 2;
+    drawMap(owner, state);
+  } else if (value.imageWidth !== oldValue.imageWidth || value.imageHeight !== oldValue.imageHeight ||
+      value.width !== oldValue.width || value.height !== oldValue.height) {
+    if (oldValue.imageWidth && oldValue.imageHeight && (state.scale > 1.03 || value.rotation !== 0)) {
+      state.panX = value.width / 2 - (oldValue.width / 2 - state.panX) * value.imageWidth / oldValue.imageWidth;
+      state.panY = value.height / 2 - (oldValue.height / 2 - state.panY) * value.imageHeight / oldValue.imageHeight;
+    } else {
+      state.panX = (value.width - value.imageWidth * state.scale) / 2;
+      state.panY = (value.height - value.imageHeight * state.scale) / 2;
+    }
     drawMap(owner, state);
   } else if (value.scale !== oldValue.scale) {
     zoomAt(owner, state, value.scale, value.width / 2, value.height / 2);
@@ -337,7 +439,7 @@ module.exports = { configure: configure, start: start, move: move, end: end, can
         <view class="map-window">
           <view v-show="image && fit > 0 && !error" class="map-surface" :style="surfaceStyle">
             <view class="clip" :style="clipStyle">
-              <image v-if="image" :src="image.path" :webp="true" :style="imageStyle" mode="scaleToFill"
+              <image v-if="image" :key="image.path" :src="image.path" :data-url="image.path" :webp="true" :style="imageStyle" mode="scaleToFill"
                 @load="displayLoaded" @error="displayFailed" @tap="preview" />
             </view>
           </view>
@@ -346,6 +448,7 @@ module.exports = { configure: configure, start: start, move: move, end: end, can
     </view>
     <view v-if="loading" class="message">正在加载地图…</view>
     <view v-else-if="error" class="message"><text>{{ error }}</text><button @tap="retryImage">重试</button></view>
+    <view v-if="adapting" class="adapting">正在适配当前屏幕…</view>
     <button v-if="focused" class="fullscreen-close tool-button" hover-class="tool-pressed" aria-label="退出全屏" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon name="close" :size="20" /></view></button>
     <view v-if="image && fit > 0 && !error" class="tools" :class="{ focused, sliding }">
       <button v-if="!focused" class="tool-button" hover-class="tool-pressed" aria-label="全屏查看" :aria-pressed="focused" @tap="emit('toggleFocus')"><view class="tool-surface"><UiIcon name="expand" /></view></button>
@@ -378,4 +481,5 @@ module.exports = { configure: configure, start: start, move: move, end: end, can
 .tools.focused { top: 48px; }
 .message { position: absolute; top: 35%; left: 20px; right: 20px; text-align: center; color: #b1a58f; }
 .message button { margin-top: 16px; }
+.adapting { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); padding: 6px 12px; border-radius: 12px; background: rgba(21, 29, 35, .9); color: #e1c795; font-size: 12px; white-space: nowrap; pointer-events: none; }
 </style>

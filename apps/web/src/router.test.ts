@@ -1,22 +1,17 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { createMemoryHistory, createRouter } from "vue-router";
 import { toPublicMapConfigV6, migrateV3ToV4, type MapConfigV3 } from "@idv-map/shared";
+import { installLegacyLocationGuard } from "./history";
 import snapshot from "./data/maps-v3.snapshot.json";
 import { fixtureV6, catalogMap } from "../../../packages/shared/test/fixtures";
 import { gameMaps, mapsV2, mapsV2Error, mapsV2Loaded, mapsV2Loading } from "./data/maps-v2";
 import { normalizeV2Route, routes } from "./routes";
-import { clearSupersededNavigation, mapsRouteRetrying, retryMapsRoute } from "./v2Navigation";
+import { clearSupersededNavigation } from "./v2Navigation";
 function router() {
   const r = createRouter({ history: createMemoryHistory(), routes });
+  installLegacyLocationGuard(r);
   r.beforeEach(normalizeV2Route);
   return r;
-}
-function resetEmptyState() {
-  gameMaps.splice(0);
-  mapsV2.splice(0);
-  mapsV2Loaded.value = false;
-  mapsV2Error.value = "";
-  mapsV2Loading.value = false;
 }
 beforeEach(() => {
   const c = fixtureV6();
@@ -34,150 +29,25 @@ afterEach(() => {
   mapsV2Error.value = "";
   mapsV2Loading.value = false;
 });
-describe("multi-map routes", () => {
-  it("uses map-specific defaults and drops obsolete filters", async () => {
-    gameMaps.find(m => m.id === "second")!.difficulties = catalogMap("second", {hard:["upstairs","front"],nightmare:[]}).difficulties;
+describe("public routes and statistics", () => {
+  it.each([
+    "/", "/maps?old=1", "/maps/second/hard/front/triple", "/layouts/phosphorescence-disease/nightmare/920010/b1#old",
+    "/v1/map/name/1", "/legacy", "/dir/北", "/map/旧名称", "/nightmare/front/map/100/b1", "/v2/hard/side",
+    "/?old=1#/maps/lady-of-doom/hard/side/layout/100/b1",
+  ])("keeps or replaces %s at the clean home URL", async path => {
     const r = router();
-    await r.push("/maps/second/nightmare/side/left");
-    expect(r.currentRoute.value.path).toBe("/maps/second/hard/upstairs");
-    await r.push("/maps/second/hard/front/triple");
-    expect(r.currentRoute.value.path).toBe("/maps/second/hard/front/triple");
+    await r.push(path);
+    expect(r.currentRoute.value.fullPath).toBe("/");
+    expect(r.currentRoute.value.name).toBe("home");
   });
-  it("leaves fully closed maps without redirect loops", async () => {
-    gameMaps.find(m => m.id === "second")!.difficulties = [];
-    const r = router();
-    await r.push("/maps/second/hard/side");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-  });
-  it.each(["/about", "/changelog"])(
-    "%s opens independently of map data",
-    async (path) => {
-      gameMaps.splice(0);
-      mapsV2.splice(0);
+
+  it.each(["/about", "/changelog", "/not-a-known-page", "/maps/unrecognized", "/#/admin/", "/#note"])(
+    "preserves %s", async path => {
       const r = router();
       await r.push(path);
-      expect(r.currentRoute.value.path).toBe(path);
+      expect(r.currentRoute.value.fullPath).toBe(path);
     },
   );
-  it.each(["/", "/v1", "/v1/map/name/1", "/legacy", "/dir/北", "/map/旧名称"])(
-    "%s retires to the default catalog",
-    async (path) => {
-      const r = router();
-      await r.push(path);
-      expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-    },
-  );
-  it("preserves formal V2 links and floor", async () => {
-    const l = mapsV2.find((l) => l.mode === "nightmare")!;
-    const r = router();
-    await r.push(`/nightmare/front/map/${l.id}/basement`);
-    expect(r.currentRoute.value.path).toBe(
-      `/maps/lady-of-doom/nightmare/front/layout/${l.id}/basement`,
-    );
-  });
-  it("normalizes disabled entrances and invalid filters", async () => {
-    const r = router();
-    await r.push("/hard/front/triple");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-  });
-  it("does not resolve another map layout with the same name", async () => {
-    const l = mapsV2.find((l) => l.mode === "hard")!;
-    const r = router();
-    await r.push(`/maps/second/hard/side/layout/${l.id}`);
-    expect(r.currentRoute.value.path).toBe("/maps/second/hard/side");
-  });
-  it("checks parameter changes on the same route record", async () => {
-    const r = router();
-    await r.push("/maps/lady-of-doom/hard/side/left");
-    await r.push("/maps/unknown/hard/side/left");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-  });
-  it("preserves catalog and strategy paths on load failure so in-place retry can recover or normalize", async () => {
-    resetEmptyState();
-    vi.stubGlobal("window", { location: { href: "https://example.test/#/maps/lady-of-doom/hard/side/left" } });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 500 })));
-
-    const r = router();
-    await r.push("/maps/lady-of-doom/hard/side/left");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side/left");
-    expect(mapsV2Error.value).not.toBe("");
-
-    const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(validPayload), { status: 200 })));
-    await retryMapsRoute(r, r.currentRoute.value);
-    expect(mapsV2Error.value).toBe("");
-    expect(gameMaps.length).toBeGreaterThan(0);
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side/left");
-
-    // Failed deep-linked invalid filter stays on requested path until retry succeeds, then normalizes.
-    resetEmptyState();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 500 })));
-    await r.push("/maps/lady-of-doom/hard/front/triple");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/front/triple");
-    expect(mapsV2Error.value).not.toBe("");
-
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(validPayload), { status: 200 })));
-    await retryMapsRoute(r, r.currentRoute.value);
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-
-    // Failed deep-linked strategy path stays on the strategy URL until retry recovers it.
-    const sampleLayout = validPayload.layouts.find((l) => l.mode === "hard" && l.entrances.some((e) => e.type === "side"))!;
-    const strategyPath = `/maps/lady-of-doom/hard/side/layout/${sampleLayout.id}`;
-    resetEmptyState();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 500 })));
-    await r.push(strategyPath);
-    expect(r.currentRoute.value.path).toBe(strategyPath);
-    expect(mapsV2Error.value).not.toBe("");
-
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(validPayload), { status: 200 })));
-    await retryMapsRoute(r, r.currentRoute.value);
-    expect(mapsV2Error.value).toBe("");
-    expect(r.currentRoute.value.path).toBe(strategyPath);
-  });
-  it("keeps nightmare mode without racing /maps redirect when retrying an unavailable strategy layout", async () => {
-    resetEmptyState();
-    vi.stubGlobal("window", { location: { href: "https://example.test/#/maps/lady-of-doom/nightmare/side/layout/99999" } });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("err", { status: 500 })));
-
-    const r = router();
-    await r.push("/maps/lady-of-doom/nightmare/side/layout/99999");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/nightmare/side/layout/99999");
-
-    const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(validPayload), { status: 200 })));
-    const retryPromise = retryMapsRoute(r, r.currentRoute.value);
-    expect(mapsRouteRetrying.value).toBe(true);
-    await retryPromise;
-    expect(mapsRouteRetrying.value).toBe(false);
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/nightmare/front");
-  });
-  it("redirects catalog paths to /maps after retry recovers an official zero-map config even if subsequent fetch would fail", async () => {
-    resetEmptyState();
-    const emptyPayload = {
-      ...toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test"),
-      gameMaps: [],
-      layouts: [],
-    };
-    let attempt = 0;
-    const fetchMock = vi.fn(async () => {
-      attempt += 1;
-      if (attempt === 2) return new Response(JSON.stringify(emptyPayload), { status: 200 });
-      return new Response("err", { status: 500 });
-    });
-    vi.stubGlobal("window", { location: { href: "https://example.test/#/maps/lady-of-doom/hard/side" } });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const r = router();
-    await r.push("/maps/lady-of-doom/hard/side");
-    expect(r.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
-    expect(mapsV2Error.value).not.toBe("");
-
-    await retryMapsRoute(r, r.currentRoute.value);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(mapsV2Loaded.value).toBe(true);
-    expect(mapsV2Error.value).toBe("");
-    expect(r.currentRoute.value.path).toBe("/maps");
-  });
   async function createRealRouterHarness(
     initialPath: string,
     configResponder: () => Promise<Response> | Response,
@@ -190,11 +60,11 @@ describe("multi-map routes", () => {
       return new Response(null, { status: 204 });
     });
     const mockLocation = {
-      href: `https://example.test/#${initialPath}`,
+      href: `https://example.test${initialPath}`,
       origin: "https://example.test",
-      pathname: "/",
+      pathname: initialPath,
       search: "",
-      hash: `#${initialPath}`,
+      hash: "",
     };
     const mockHistory: { state: unknown; replaceState: (s: unknown, t: string, u?: string) => void; pushState: (s: unknown, t: string, u?: string) => void } = {
       state: null,
@@ -245,7 +115,10 @@ describe("multi-map routes", () => {
   it("records a telemetry visit when an initially failed direct strategy route succeeds on in-place retry", async () => {
     const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
     const sampleLayout = validPayload.layouts.find((l) => l.mode === "hard" && l.entrances.some((e) => e.type === "side"))!;
-    const strategyPath = `/maps/lady-of-doom/hard/side/layout/${sampleLayout.id}`;
+    sampleLayout.officialNumber = '20';
+    validPayload.gameMaps.find(map=>map.id===sampleLayout.gameMapId)!.season='S0';
+    validPayload.dictionaries.modes.find(mode=>mode.id==='hard')!.officialCode='3';
+    const strategyPath = '/S0/3/20';
     let configOk = false;
 
     const { modRouter, modNav, fetchMock } = await createRealRouterHarness(strategyPath, () =>
@@ -257,18 +130,18 @@ describe("multi-map routes", () => {
     expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"))).toHaveLength(0);
 
     configOk = true;
-    await modNav.retryMapsRoute(modRouter.router, modRouter.router.currentRoute.value);
+    await modNav.retryMapsRoute(modRouter.router);
     expect(modRouter.router.currentRoute.value.path).toBe(strategyPath);
     const telemetryCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"));
     expect(telemetryCalls).toHaveLength(1);
     const body = JSON.parse(String(telemetryCalls[0]![1]?.body));
     expect(body.layoutId).toBe(sampleLayout.id);
 
-    await modRouter.router.push(`${strategyPath}/floor1`);
+    await modRouter.router.replace(strategyPath);
     expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"))).toHaveLength(1);
   });
 
-  it("does not record a mismatched cross-mode strategy layout visit when retrying an invalid route", async () => {
+  it("does not record a visit on a retired strategy URL after retry", async () => {
     const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
     const hardLayout = validPayload.layouts.find((l) => l.mode === "hard" && l.entrances.some((e) => e.type === "side"))!;
     const invalidCrossModePath = `/maps/lady-of-doom/nightmare/side/layout/${hardLayout.id}`;
@@ -279,17 +152,17 @@ describe("multi-map routes", () => {
     );
 
     await modRouter.router.push(invalidCrossModePath);
-    expect(modRouter.router.currentRoute.value.path).toBe(invalidCrossModePath);
+    expect(modRouter.router.currentRoute.value.path).toBe("/");
 
     configOk = true;
-    await modNav.retryMapsRoute(modRouter.router, modRouter.router.currentRoute.value);
-    expect(modRouter.router.currentRoute.value.path).toBe("/maps/lady-of-doom/nightmare/front");
+    await modNav.retryMapsRoute(modRouter.router);
+    expect(modRouter.router.currentRoute.value.path).toBe("/");
     expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"))).toHaveLength(0);
   });
 
   it("does not cancel a user navigation started while retryMapsRoute is waiting on config fetch", async () => {
     const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
-    const initialPath = "/maps/lady-of-doom/nightmare/side";
+    const initialPath = "/";
     let holdNextFetch = false;
     let releaseFetch!: (resp: Response) => void;
     let aboutResolveStarted!: () => void;
@@ -316,7 +189,7 @@ describe("multi-map routes", () => {
     });
 
     holdNextFetch = true;
-    const retryPromise = modNav.retryMapsRoute(modRouter.router, modRouter.router.currentRoute.value);
+    const retryPromise = modNav.retryMapsRoute(modRouter.router);
     const aboutPromise = modRouter.router.push("/about");
     await waitAboutStarted;
     await vi.waitFor(() => expect(releaseFetch).toBeTypeOf("function"));
@@ -330,14 +203,14 @@ describe("multi-map routes", () => {
     expect(modRouter.router.currentRoute.value.path).toBe("/about");
 
     // Subsequent map navigation works normally again and clears superseded guard.
-    await modRouter.router.push("/maps/lady-of-doom/hard/side");
+    await modRouter.router.push("/");
     expect(modNav.navigationSuperseded.value).toBe(false);
-    expect(modRouter.router.currentRoute.value.path).toBe("/maps/lady-of-doom/hard/side");
+    expect(modRouter.router.currentRoute.value.path).toBe("/");
   });
 
   it("does not cancel /about started in the same synchronous turn as fetch resolution during retry or initial guard", async () => {
     const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
-    const initialPath = "/maps/lady-of-doom/nightmare/side";
+    const initialPath = "/";
     let holdNextFetch = false;
     let releaseFetch!: (resp: Response) => void;
 
@@ -350,7 +223,7 @@ describe("multi-map routes", () => {
 
     await modRouter.router.push(initialPath);
     holdNextFetch = true;
-    const retryPromise = modNav.retryMapsRoute(modRouter.router, modRouter.router.currentRoute.value);
+    const retryPromise = modNav.retryMapsRoute(modRouter.router);
     await vi.waitFor(() => expect(releaseFetch).toBeTypeOf("function"));
 
     // Resolve fetch AND start /about in the same synchronous turn before /about reaches beforeEach.
@@ -365,7 +238,7 @@ describe("multi-map routes", () => {
     const guardHarness = await createRealRouterHarness("/about", () => new Promise<Response>((resolve) => {
       releaseGuardFetch = resolve;
     }));
-    const mapsPromise = guardHarness.modRouter.router.push("/maps");
+    const mapsPromise = guardHarness.modRouter.router.push("/");
     await vi.waitFor(() => expect(releaseGuardFetch).toBeTypeOf("function"));
     const aboutGuardPromise = guardHarness.modRouter.router.push("/about");
     releaseGuardFetch(new Response(JSON.stringify(validPayload), { status: 200 }));
@@ -377,7 +250,10 @@ describe("multi-map routes", () => {
   it("blocks visibilitychange telemetry while a superseded retry is waiting on /about commit", async () => {
     const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
     const sampleLayout = validPayload.layouts.find((l) => l.mode === "hard" && l.entrances.some((e) => e.type === "side"))!;
-    const strategyPath = `/maps/lady-of-doom/hard/side/layout/${sampleLayout.id}`;
+    sampleLayout.officialNumber = '20';
+    validPayload.gameMaps.find(map=>map.id===sampleLayout.gameMapId)!.season='S0';
+    validPayload.dictionaries.modes.find(mode=>mode.id==='hard')!.officialCode='3';
+    const strategyPath = '/S0/3/20';
     let holdNextFetch = false;
     let releaseFetch!: (resp: Response) => void;
     let aboutResolveStarted!: () => void;
@@ -401,7 +277,7 @@ describe("multi-map routes", () => {
     });
 
     holdNextFetch = true;
-    const retryPromise = modNav.retryMapsRoute(modRouter.router, modRouter.router.currentRoute.value);
+    const retryPromise = modNav.retryMapsRoute(modRouter.router);
     const aboutPromise = modRouter.router.push("/about");
     await waitAboutStarted;
     await vi.waitFor(() => expect(releaseFetch).toBeTypeOf("function"));
@@ -425,5 +301,26 @@ describe("multi-map routes", () => {
     // Navigating to the strategy route intentionally afterwards records normally.
     await modRouter.router.push(strategyPath);
     expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"))).toHaveLength(1);
+  });
+
+  it("counts a verified short link once and never reports a missing official mapping", async () => {
+    const validPayload = toPublicMapConfigV6(migrateV3ToV4(snapshot as MapConfigV3), "https://example.test");
+    const layout = validPayload.layouts.find((item) => item.mode === "nightmare" && item.entrances.length)!;
+    layout.officialNumber = "16";
+    validPayload.gameMaps.find(map=>map.id===layout.gameMapId)!.season='S1';
+    validPayload.dictionaries.modes.find(mode=>mode.id==='nightmare')!.officialCode='4';
+    const shortPath = "/S1/4/16";
+    const { modRouter, fetchMock } = await createRealRouterHarness(shortPath, () =>
+      new Response(JSON.stringify(validPayload), { status: 200 }),
+    );
+    await modRouter.router.push(shortPath);
+    expect(modRouter.router.currentRoute.value.path).toBe(shortPath);
+    let telemetryCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"));
+    expect(telemetryCalls).toHaveLength(1);
+    expect(JSON.parse(String(telemetryCalls[0]![1]?.body)).layoutId).toBe(layout.id);
+
+    await modRouter.router.push("/S0/4/999999");
+    telemetryCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/telemetry/events"));
+    expect(telemetryCalls).toHaveLength(1);
   });
 });

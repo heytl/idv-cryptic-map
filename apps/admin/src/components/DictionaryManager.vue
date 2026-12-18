@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { NAlert, NButton, NCard, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSpace, NSwitch, NTable, NTag, useDialog, useMessage } from 'naive-ui';
-import { definitionReferences, type Definition } from '@idv-map/shared/dynamic';
+import { NAlert, NButton, NCard, NEmpty, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSpace, NSwitch, NTable, NTag, useDialog, useMessage } from 'naive-ui';
+import { definitionReferences, type DifficultyDefinition } from '@idv-map/shared/dynamic';
 import { storeV2, saveImmediateV2 } from '../store-v2';
 import { useIsNarrow } from '../ui';
+import { officialDifficulties } from '../officialLayoutCatalog';
 
 const props = defineProps<{ kind: 'modes' | 'entries' }>();
 const message = useMessage(), dialog = useDialog();
@@ -12,14 +13,14 @@ const title = computed(() => props.kind === 'modes' ? '难度' : '入口');
 const definitions = computed(() => props.kind === 'modes' ? storeV2.difficulties : storeV2.entranceTypes);
 const rows = computed(() => definitions.value.filter(d => !d.deletedAt).sort((a, b) => a.sort - b.sort));
 const references = computed(() => definitionReferences({ gameMaps: storeV2.gameMaps, layouts: storeV2.maps }));
-const editing = ref<Definition | null>(null);
+const editing = ref<DifficultyDefinition | null>(null);
 const isNew = ref(false);
 const error = ref('');
-const make = (sort: number): Definition => ({ id: `item-${crypto.randomUUID()}`, name: '', sort, archived: false });
+const make = (sort: number): DifficultyDefinition => ({ id: `item-${crypto.randomUUID()}`, name: '', sort, archived: false });
 function count(id: string) {
   return (props.kind === 'modes' ? references.value.difficulties : references.value.entranceTypes).get(id) ?? 0;
 }
-function edit(item?: Definition) {
+function edit(item?: DifficultyDefinition) {
   isNew.value = !item;
   editing.value = item ? { ...item } : make(Math.max(0, ...rows.value.map(d => d.sort)) + 10);
   error.value = '';
@@ -36,7 +37,10 @@ async function commit() {
   error.value = await saveImmediateV2(config => {
     const values = kind === 'entries' ? config.entranceTypes : config.difficulties;
     const existing = values.find(d => d.id === item.id);
-    if (existing) Object.assign(existing, JSON.parse(JSON.stringify(item)));
+    if (existing) {
+      Object.assign(existing, item);
+      if (kind === 'modes' && item.officialCode === undefined) delete (existing as DifficultyDefinition).officialCode;
+    }
     else values.push(JSON.parse(JSON.stringify(item)));
   }) ?? '';
   if (error.value) return;
@@ -50,13 +54,13 @@ function unused(usage: number) {
   }
   return true;
 }
-function remove(item: Definition, usage = count(item.id)) {
+function remove(item: DifficultyDefinition, usage = count(item.id)) {
   if (!unused(usage)) return false;
   item.deletedAt = new Date().toISOString();
   item.archived = true;
   return true;
 }
-function removeDefinition(item: Definition) {
+function removeDefinition(item: DifficultyDefinition) {
   if (storeV2.saving) return;
   const usage = count(item.id);
   if (!unused(usage)) {
@@ -92,7 +96,7 @@ function removeDefinition(item: Definition) {
     <div v-if="rows.length && narrow" class="mobile-card-list">
       <article v-for="item in rows" :key="item.id" class="mobile-entity-card">
         <div class="mobile-entity-head">
-          <div><strong>{{ item.name }}</strong> <span class="num-cell muted">· 顺序 {{ item.sort }}</span></div>
+          <div><strong>{{ item.name }}</strong> <span class="num-cell muted">· 顺序 {{ item.sort }}</span><n-tag v-if="kind === 'modes'" size="small">{{ (item as DifficultyDefinition).officialCode ?? '未绑定' }}</n-tag></div>
           <n-tag size="small" :type="item.archived ? 'default' : 'success'" :bordered="false">{{ item.archived ? '停用' : '启用' }}</n-tag>
         </div>
         <div class="mobile-entity-actions">
@@ -106,10 +110,10 @@ function removeDefinition(item: Definition) {
     </div>
     <div v-else-if="rows.length" class="table-scroll">
       <n-table :bordered="false" size="medium" class="dictionary-table">
-        <thead><tr><th>名称</th><th>顺序</th><th>状态</th><th>引用</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th v-if="kind === 'modes'">官方难度码</th><th>顺序</th><th>状态</th><th>引用</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="item in rows" :key="item.id">
-            <td><strong>{{ item.name }}</strong></td><td class="num-cell">{{ item.sort }}</td>
+            <td><strong>{{ item.name }}</strong></td><td v-if="kind === 'modes'">{{ (item as DifficultyDefinition).officialCode ?? '未绑定' }}</td><td class="num-cell">{{ item.sort }}</td>
             <td><n-tag size="small" :type="item.archived ? 'default' : 'success'" :bordered="false">{{ item.archived ? '停用' : '启用' }}</n-tag></td>
             <td>
               <n-tag v-if="count(item.id) > 0" size="small" type="info" :bordered="false">使用中（{{ count(item.id) }} 处）</n-tag>
@@ -130,6 +134,10 @@ function removeDefinition(item: Definition) {
     <n-form v-if="editing" label-placement="top" :disabled="storeV2.saving" @submit.prevent="commit">
       <n-form-item :label="`${title}名称`" required>
         <n-input v-model:value="editing.name" :input-props="{ 'aria-label': `${title}名称` }" placeholder="请输入名称" autofocus />
+      </n-form-item>
+      <n-form-item v-if="kind === 'modes'" label="官方难度码">
+        <n-select :value="editing.officialCode ?? null" :options="officialDifficulties" clearable placeholder="未绑定" aria-label="官方难度码"
+          @update:value="value => { if (editing) editing.officialCode = value ?? undefined }" />
       </n-form-item>
       <div class="definition-properties">
         <n-form-item label="显示顺序"><n-input-number v-model:value="editing.sort" :input-props="{ 'aria-label': `${title}排序` }" /></n-form-item>

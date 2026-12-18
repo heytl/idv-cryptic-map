@@ -2,10 +2,9 @@
 // 页脚「离线缓存」入口：一键预热当前地图图片，断网也能查图；清除前需要二次确认避免误操作
 import { useOfflineCache } from "../composables/useOfflineCache";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { useRoute } from "vue-router";
 
-const route = useRoute();
-const gameMapId = computed(() => String(route.params.gameMapId || ""));
+const props = defineProps<{ gameMapId?: string }>();
+const gameMapId = computed(() => props.gameMapId ?? "");
 const { phase, done, total, error, failedAction, warm, clear } =
   useOfflineCache(gameMapId);
 

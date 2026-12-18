@@ -55,6 +55,22 @@ async function setup() {
 }
 const addDifficulty = (config: MapConfigV3) => { config.difficulties.push({ id: "abyss", name: "深渊", sort: 30 }); };
 
+it("retains a media draft and its original base version when publication conflicts", async () => {
+  const original = await setup();
+  const image = { key: `maps/layout/full/${"a".repeat(64)}.webp` };
+  storeV2.maps[0]!.floorImages.full = image;
+  markDirtyV2();
+  vi.mocked(saveConfigV2).mockRejectedValueOnce(new ApiError(409, "version_conflict", "已有更新保存"));
+  expect(await saveV2()).toBe("已有更新保存");
+  expect(saveConfigV2).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(saveConfigV2).mock.calls[0][0]).toBe(original.version);
+  expect(storeV2.version).toBe(original.version);
+  expect(storeV2.dirty).toBe(true);
+  expect(storeV2.maps[0]!.floorImages.full).toEqual(image);
+  expect(await saveImmediateV2(addDifficulty)).toBeNull();
+  expect(vi.mocked(saveConfigV2).mock.calls[1][1].layouts).toEqual(original.layouts);
+});
+
 it("immediately saves a dictionary change and advances the baseline for edits and deletion", async () => {
   await setup();
   expect(await saveImmediateV2(addDifficulty)).toBeNull();

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, nextTick, onBeforeUnmount, watch, getCurrentInstance } from "vue";
 import { onHide, onLoad, onResize, onShow } from "@dcloudio/uni-app";
-import { DEFAULT_FLOOR, floorLabel, availableFloors, resolveFloorSource,
-  enabledEntranceTypes, type FloorType, type PublicLayoutV4 } from "@idv-map/shared/dynamic";
+import { DEFAULT_FLOOR, floorLabel, availableFloors, availableRoutes, resolveFloorSource, resolveViewportOrientation,
+  enabledEntranceTypes, type FloorType, type PublicLayoutV4, type ViewportOrientation } from "@idv-map/shared/dynamic";
 import MapViewport from "../../components/MapViewport.vue";
 import FloorPreview from "../../components/FloorPreview.vue";
 import { adjacentFloor } from "../../services/map-gestures";
@@ -16,6 +16,13 @@ const loading = ref(false);
 const focused = ref(false);
 const transitioningFloor = ref<number | null>(null);
 const windowHeight = ref(0);
+const windowWidth = ref(0);
+const orientation = ref<ViewportOrientation>();
+function updateWindowSize(size: Pick<UniApp.GetWindowInfoResult, "windowWidth" | "windowHeight">) {
+  windowWidth.value = size.windowWidth;
+  windowHeight.value = size.windowHeight;
+  orientation.value = resolveViewportOrientation(windowWidth.value, windowHeight.value, orientation.value);
+}
 const mapReady = ref(false);
 const mapInteracting = ref(false);
 const foreground = ref(true);
@@ -24,7 +31,19 @@ const imagePreview = ref<InstanceType<typeof FloorPreview>>();
 let params: Record<string, string | undefined> = {};
 const floors = computed(() => layout.value ? availableFloors(layout.value) : []);
 const floorIndex = computed(() => floors.value.indexOf(floor.value));
-const floorSources = computed(() => layout.value ? floors.value.map(item => resolveFloorSource(layout.value!, item)!) : []);
+const selectedRoute = ref<string | null>();
+const routeOptions = computed(() => layout.value ? availableRoutes(layout.value, floor.value, orientation.value) : []);
+watch(routeOptions, options => {
+  if (selectedRoute.value === undefined && options.length) selectedRoute.value = options[0].routeId;
+});
+const routeItems = computed(() => [...routeOptions.value, { routeId: null, name: "隐藏路线" }]);
+const routeIndex = computed(() => routeItems.value.findIndex(item => item.routeId === selectedRoute.value));
+function selectRoute(event: { detail: { value: string | number } }) {
+  const item = routeItems.value[Number(event.detail.value)];
+  if (item) selectedRoute.value = item.routeId;
+}
+const floorSources = computed(() => layout.value
+  ? floors.value.map(item => resolveFloorSource(layout.value!, item, { orientation: orientation.value, preferRaster: true, routeId: selectedRoute.value })!) : []);
 const source = computed(() => floorSources.value[floorIndex.value]);
 const highlightedFloor = computed(() => transitioningFloor.value ?? floorIndex.value);
 const instance = getCurrentInstance();
@@ -70,8 +89,9 @@ async function load() {
     const selected = data.layouts.find(l => l.id === Number(params.layoutId) && l.gameMapId === params.gameMapId);
     if (!selected) throw new Error("地图不存在或已下架，请返回目录刷新");
     const allowed = selected.entrances.filter(e => enabledEntranceTypes(data.gameMaps.find(m => m.id === selected.gameMapId), selected.mode).includes(e.type));
-    if (!allowed.length) throw new Error("此地图暂无可用入口");
-    params.entrance = allowed.find(e => e.type === params.entrance)?.type ?? allowed[0]!.type;
+    if (!allowed.length && !selected.baseOnly) throw new Error("此地图暂无可用入口");
+    params.entrance = allowed.find(e => e.type === params.entrance)?.type ?? allowed[0]?.type;
+    selectedRoute.value = undefined;
     layout.value = selected;
     trackVisit();
     uni.setNavigationBarTitle({ title: selected.displayName });
@@ -88,17 +108,19 @@ function switchFloor(step: number) {
 function selectFloor(item: FloorType) { viewer.value?.requestFloor(floors.value.indexOf(item) - floorIndex.value); }
 function floorTransition(step: number) { transitioningFloor.value = step ? floorIndex.value + step : null; }
 function previewFloors() {
-  if (!layout.value) return;
-  const sources = floors.value.map(item => resolveFloorSource(layout.value!, item)!);
-  void imagePreview.value?.open(sources, floors.value.indexOf(floor.value));
+  if (layout.value) void imagePreview.value?.open();
 }
 function back() { uni.navigateBack({ fail: () => uni.reLaunch({ url: "/pages/maps/index" }) }); }
 onLoad(query => {
   params = query ?? {};
-  windowHeight.value = uni.getWindowInfo().windowHeight;
+  updateWindowSize(uni.getWindowInfo());
   void load();
 });
-onResize(event => { windowHeight.value = event.size?.windowHeight ?? uni.getWindowInfo().windowHeight; viewer.value?.measure(); void nextTick(measureTabs); });
+onResize(event => {
+  updateWindowSize(event.size?.windowWidth && event.size.windowHeight ? event.size : uni.getWindowInfo());
+  viewer.value?.measure();
+  void nextTick(measureTabs);
+});
 onShow(() => { foreground.value = true; trackVisit(); });
 onHide(() => { foreground.value = false; });
 onBeforeUnmount(() => { disposed = true; });
@@ -112,7 +134,11 @@ onBeforeUnmount(() => { disposed = true; });
       <view v-if="!focused && floors.length > 1" class="header">
         <scroll-view class="floor-scroll" scroll-x :scroll-left="scrollLeft" :show-scrollbar="false"><view class="floor-track"><view class="floor-indicator" :style="indicatorStyle" aria-hidden="true"/><button v-for="(item,index) in floors" :key="item" class="floor-tab" :class="{active:highlightedFloor===index}" :data-floor="item" :aria-pressed="floor===item" hover-class="floor-pressed" @tap="selectFloor(item)"><view class="floor-face">{{floorLabel(layout,item)}}</view></button></view></scroll-view>
       </view>
-      <view class="map-panel"><MapViewport ref="viewer" :source="source" :sources="floorSources" :floor-index="floorIndex" :focused="focused" :align-top="floor === DEFAULT_FLOOR && !focused" @toggle-focus="toggleFocus" @switch-floor="switchFloor" @floor-transition="floorTransition" @preview="previewFloors" @ready="mapReady = $event" @interaction="mapInteracting = $event" @activity="imagePreview?.activity()" /></view>
+      <picker v-if="!focused && routeOptions.length" class="route-picker" mode="selector"
+        :range="routeItems" range-key="name" :value="Math.max(0, routeIndex)" @change="selectRoute">
+        <view class="route-choice">{{ routeItems[routeIndex]?.name ?? '此视图无所选路线' }} ▾</view>
+      </picker>
+      <view class="map-panel"><MapViewport ref="viewer" :source="source" :route-id="source.hasRoute ? selectedRoute : null" :sources="floorSources" :floor-index="floorIndex" :focused="focused" :align-top="floor === DEFAULT_FLOOR && !focused" @toggle-focus="toggleFocus" @switch-floor="switchFloor" @floor-transition="floorTransition" @preview="previewFloors" @ready="mapReady = $event" @interaction="mapInteracting = $event" @activity="imagePreview?.activity()" /></view>
       <FloorPreview ref="imagePreview" :sources="floorSources" :current="floorIndex" :ready="mapReady" :interacting="mapInteracting" :foreground="foreground" />
     </template>
   </view>
@@ -130,4 +156,6 @@ onBeforeUnmount(() => { disposed = true; });
 .floor-tab.active .floor-face { color: #171710; }
 .floor-pressed .floor-face { color: #f0d8ab; }
 .map-panel { flex: 1; min-height: 0; }
+.route-picker { align-self: center; max-width: 100%; }
+.route-choice { padding: 5px 12px; color: var(--gold); font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 </style>

@@ -6,20 +6,31 @@ import { createRequire } from 'node:module';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const out = resolve(root,'dist/minitool');
-const scratch = resolve(root,'.tmp/minitool');
+const localVerify = process.env.MINITOOL_LOCAL_VERIFY === '1';
+const out = resolve(root, localVerify ? '.tmp/minitool-local-verify/artifact' : 'dist/minitool');
+const scratch = resolve(root, localVerify ? '.tmp/minitool-local-verify' : '.tmp/minitool');
 const require = createRequire(resolve(root,'apps/web/package.json'));
 const { chromium } = require('playwright-core');
+const assertMapControls = require(resolve(root,'apps/web/scripts/assert-map-controls.cjs'));
 const requireVite = createRequire(require.resolve('vite/package.json'));
 const postcss = requireVite('postcss');
 const build = JSON.parse(await readFile(resolve(scratch,'build.json'),'utf8'));
 const config = JSON.parse(await readFile(resolve(root,build.configPath),'utf8'));
-const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.webp':'image/webp','.png':'image/png','.woff2':'font/woff2','.json':'application/json'};
+const profile = JSON.parse(await readFile(resolve(root, build.mediaProfile.manifest), 'utf8'));
+const capture = build.snapshotSha ? null : JSON.parse(await readFile(resolve(dirname(resolve(root, build.configPath)), 'capture.json'), 'utf8'));
+const sourcePaths = new Map(capture?.mediaIndex.map(item => [item.source, item.path]));
+const assetPaths = new Map(profile.assets.map(asset => [asset.sourcePath, './assets/' + asset.path]));
+function packagedUrl(url) {
+  const path = capture ? sourcePaths.get(new URL(url, capture.sourceUrl).href) : url.slice(1);
+  assert(assetPaths.has(path), 'Missing derived media for ' + url);
+  return assetPaths.get(path);
+}
+const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.webp':'image/webp','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.json':'application/json'};
 let legacyCss = false;
 const server = createServer(async (request, response) => {
   try {
     const name = decodeURIComponent(new URL(request.url,'http://localhost').pathname);
-    const path = resolve(out,'.' + (name.endsWith('/') ? name+'index.html' : name));
+    const path = resolve(out,'.' + (['/','/about','/changelog'].includes(name) ? '/index.html' : name));
     assert(path.startsWith(out + sep));
     let content = await readFile(path);
     // Match container-injected safe-area variables before the entry script runs.
@@ -99,21 +110,63 @@ try {
     await page.getByRole('button',{name:'关闭条件选择',exact:true}).click();
     assert.equal(await page.locator('.condition-dialog[open]').count(),0);
 
+    async function showCatalog(target, mapId, mode, entrance) {
+      if (target.url() !== base + '/') await target.goto(base + '/');
+      if (await target.locator('.btn-back').count()) await target.locator('.btn-back').click();
+      await target.locator('.condition-summary').click();
+      const dialog = target.locator('.condition-dialog[open]');
+      const mapName = config.gameMaps.find(map => map.id === mapId).name;
+      const modeName = config.dictionaries.modes.find(item => item.id === mode).name;
+      const entranceName = config.dictionaries.entrances.find(item => item.id === entrance).name;
+      for (const [group, name] of [['地图',mapName], ['难度',modeName], ['入口',entranceName]]) {
+        const option = dialog.getByRole('group', {name:group}).getByText(name, {exact:true});
+        if (await option.count()) await option.click();
+      }
+      await dialog.waitFor({state:'hidden'});
+      assert.equal(target.url(),base+'/');
+    }
+
+    async function openLayout(target, layout, floor = 'full') {
+      const entrance = layout.entrances[0];
+      await showCatalog(target, layout.gameMapId, layout.mode, entrance.type);
+      await target.locator('.map-card-item').filter({has:target.getByText(layout.displayName,{exact:true})}).click();
+      await target.locator('#main-map-img').waitFor();
+      if (floor !== 'full') {
+        await target.locator('[data-floor="'+floor+'"]').click();
+        await target.locator('[data-floor="'+floor+'"][aria-pressed="true"]').waitFor();
+      }
+      assert.equal(target.url(),base+'/');
+    }
+
+    async function pickRoute(target, id) {
+      const trigger = target.locator('.route-btn');
+      if (await trigger.getAttribute('aria-expanded') !== null) {
+        await trigger.click();
+        const menu = target.getByRole('group', { name: '选择路线' });
+        if (id === null) await menu.getByRole('button', { name: '隐藏路线' }).click();
+        else await menu.locator(`[data-route-id="${id}"]`).click();
+        await menu.waitFor({ state: 'detached' });
+      } else if ((await trigger.getAttribute('aria-pressed') === 'true') !== (id !== null)) {
+        await trigger.click();
+      }
+    }
+
     let catalogues=0;
     for (const map of config.gameMaps) for (const difficulty of map.difficulties) for (const entrance of difficulty.enabledEntrances) {
       const expected=config.layouts.filter(layout=>layout.gameMapId===map.id && layout.mode===difficulty.difficultyId && layout.entrances.some(e=>e.type===entrance));
-      await page.goto(`${base}/#/maps/${map.id}/${difficulty.difficultyId}/${entrance}`);
+      await showCatalog(page, map.id, difficulty.difficultyId, entrance);
       await page.waitForFunction(count=>document.querySelectorAll('.map-card-item').length===count,expected.length);
       catalogues++;
     }
-    let layouts=0, floors=0;
+    let layouts=0, floors=0, routes=0, rasterFallbacks=0;
+    const controls = [];
     const selected=legacy ? config.layouts.filter((layout,index)=>index===0 || index===config.layouts.length-1) : config.layouts;
     for (const layout of selected) {
-      const entrance=layout.entrances[0];
-      await page.goto(`${base}/#/maps/${layout.gameMapId}/${layout.mode}/${entrance.type}/layout/${layout.id}`);
+      await openLayout(page, layout);
       await page.locator('#main-map-img').waitFor();
       await page.waitForFunction(()=>{const img=document.getElementById('main-map-img');return img.complete && img.naturalWidth>0;});
       assert.equal(await page.locator('.map-title').textContent(),layout.displayName);
+      if (!layout.presentation) assert.equal(await page.locator('.map-route-subtitle').count(), 0);
       const count=await page.locator('.switch-btn').count();
       if (count>1) {
         await page.locator('.switch-btn').nth(count-1).click();
@@ -126,8 +179,75 @@ try {
       layouts++;
       if (layouts % 20 === 0) console.log(`Checked ${layouts}/${selected.length} layouts (${legacy?'fallback':'modern'})`);
     }
+    for (const item of config.layouts.filter(layout => layout.presentation)) {
+      const views = [
+        ...Object.entries(item.presentation.full ?? {}).map(([orientation, view]) => ({ orientation, view, floor: 'full' })),
+        ...Object.entries(item.presentation.floors ?? {}).map(([floor, view]) => ({ orientation: 'vertical', view, floor })),
+      ];
+      for (const { orientation, view, floor } of views) {
+        if (!view.routes?.length) continue;
+        await page.setViewportSize(orientation === 'horizontal' ? { width: 844, height: 390 } : { width: 375, height: 844 });
+        await openLayout(page, item, floor);
+        await page.locator('.route-btn').waitFor();
+        if (floor === 'full') {
+          const viewport = page.viewportSize();
+          controls.push({ viewport, routeVisible: true, metrics: await assertMapControls(page, 40, viewport.width <= 768 ? 16 : 18, true) });
+        }
+        for (const route of view.routes) {
+          await pickRoute(page, route.routeId);
+          const name = packagedUrl(route.routeSvgUrl);
+          await page.waitForFunction(file => {
+            const image = document.querySelector('#map-wrapper .route-overlay');
+            return image && image.getAttribute('src') === file && image.complete && image.naturalWidth > 0;
+          }, name);
+          const subtitle = page.locator('.map-route-subtitle');
+          assert.equal(await subtitle.textContent(), route.name);
+          assert(await subtitle.evaluate(el => {
+            const route = el.getBoundingClientRect();
+            const map = el.previousElementSibling.getBoundingClientRect();
+            return route.left > map.right &&
+              Math.abs(route.top + route.height / 2 - map.top - map.height / 2) < 1 &&
+              getComputedStyle(el).whiteSpace === 'nowrap';
+          }), 'Route name stays beside the map title');
+          routes++;
+        }
+        await pickRoute(page, null);
+        await page.locator('#map-wrapper .route-overlay').waitFor({ state: 'detached' });
+        const hiddenSubtitle = page.locator('.map-route-subtitle');
+        assert.equal((await hiddenSubtitle.textContent())?.trim(), '已隐藏路线');
+        assert(await hiddenSubtitle.evaluate(el => {
+          const route = el.getBoundingClientRect();
+          const map = el.previousElementSibling.getBoundingClientRect();
+          return route.left > map.right &&
+            Math.abs(route.top + route.height / 2 - map.top - map.height / 2) < 1 &&
+            getComputedStyle(el).whiteSpace === 'nowrap';
+        }), 'Hidden route label stays beside the map title');
+        if (floor === 'full') {
+          await page.mouse.move(0, 0);
+          const viewport = page.viewportSize();
+          controls.push({ viewport, routeVisible: false, metrics: await assertMapControls(page, 40, viewport.width <= 768 ? 16 : 18, false) });
+        }
+        await pickRoute(page, view.routes.at(-1).routeId);
+        await page.locator('#map-wrapper .route-overlay').waitFor();
+        const fallback = await context.newPage();
+        try {
+          await fallback.setViewportSize(page.viewportSize());
+          await fallback.route(base + packagedUrl(view.svgUrl).slice(1), request => request.abort());
+          await openLayout(fallback, item, floor);
+          for (const route of view.routes) {
+            await pickRoute(fallback, route.routeId);
+            await fallback.waitForFunction(file => {
+              const image = document.querySelector('#main-map-img');
+              return image && image.getAttribute('src') === file && image.complete && image.naturalWidth > 0;
+            }, packagedUrl(route.rasterUrl));
+            assert.equal(await fallback.locator('#map-wrapper .route-overlay').count(), 0);
+            rasterFallbacks++;
+          }
+        } finally { await fallback.close(); }
+      }
+    }
     const layout=config.layouts[0];
-    await page.goto(`${base}/#/maps/${layout.gameMapId}/${layout.mode}/${layout.entrances[0].type}/layout/${layout.id}`);
+    await openLayout(page, layout);
     await page.locator('#main-map-img').waitFor();
     const beforeZoom = await page.locator('#map-wrapper').evaluate(el=>el.style.transform);
     await page.locator('#map-viewport').hover(); await page.mouse.wheel(0,-120);
@@ -156,16 +276,16 @@ try {
     const phosphor=config.layouts.find(item=>item.gameMapId==='phosphorescence-disease'&&item.mode==='hard');
     if (phosphor) {
       await page.setViewportSize({width:375,height:844});
-      await page.goto(`${base}/#/maps/${phosphor.gameMapId}/${phosphor.mode}/${phosphor.entrances[0].type}/layout/${phosphor.id}`);
+      await openLayout(page, phosphor);
       await page.waitForFunction(()=>{const image=document.getElementById('main-map-img');return image?.complete&&image.naturalWidth>0;});
       await page.screenshot({path:resolve(scratch,`topbar-${legacy?'fallback':'modern'}-375.png`)});
     }
-    await page.goto(base+'/#/about'); await page.locator('.website-address').waitFor();
+    await page.goto(base+'/about'); await page.locator('.website-address').waitFor();
     await page.locator('.copy-button').click();
     assert((await page.evaluate(()=>window.getSelection().toString())).includes('idv-map'));
     assert.equal(await page.locator('a[href^="http"]').count(),0);
-    await page.goto(base+'/#/changelog'); await page.locator('.changelog-page').waitFor();
-    results.push({mode:legacy?'missing APIs and legacy CSS fixture':'modern Chrome',catalogues,layouts,floorChanges:floors,sizes});
+    await page.goto(base+'/changelog'); await page.locator('.changelog-page').waitFor();
+    results.push({mode:legacy?'missing APIs and legacy CSS fixture':'modern Chrome',catalogues,layouts,floorChanges:floors,routeChanges:routes,rasterFallbacks,sizes,controls});
     console.log('Completed '+(legacy?'fallback':'modern')+' regression');
     await context.close();
   }

@@ -126,6 +126,7 @@ export function dismissUndoRemoveV2(): void {
 function currentConfigV2(): MapConfigV3 {
   return {
     schemaVersion: 4,
+    officialIdentityVersion: 1,
     version: storeV2.version,
     updatedAt: storeV2.updatedAt,
     gameMaps: storeV2.gameMaps,
@@ -188,6 +189,7 @@ export async function restoreBackupV2(key: string): Promise<string | null> {
 }
 async function persistV2(c: MapConfigV3, apply?: (config: MapConfigV3) => void): Promise<string | null> {
   if (storeV2.saving || storeV2.restoring) return "正在保存或恢复，请稍后重试";
+  c.officialIdentityVersion = 1;
   const check = validateMapConfigV3(c);
   if (!check.valid) return check.errors.join("；");
   const readiness = loadedConfig ? entranceAvailabilityIssues(c, loadedConfig) : [];

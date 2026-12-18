@@ -10,6 +10,9 @@
 /index.html
   Cache-Control: no-cache, must-revalidate
 
+/404.html
+  Cache-Control: no-cache, must-revalidate
+
 /sw.js
   Cache-Control: no-cache, must-revalidate
 
@@ -22,11 +25,30 @@
 /manifest.webmanifest
   Cache-Control: no-cache, must-revalidate
 
+# Pathname 路由由应用壳渲染；静态宿主转发后仍需每次验证 HTML。
+/S*
+  Cache-Control: no-cache, must-revalidate
+
+/maps/*
+  Cache-Control: no-cache, must-revalidate
+
+/layouts/*
+  Cache-Control: no-cache, must-revalidate
+
+/about
+  Cache-Control: no-cache, must-revalidate
+
+/changelog
+  Cache-Control: no-cache, must-revalidate
+
 # 地图配置：刷新必回源验证（KV 接管后由 Worker 下发同样的头 + ETag 304）
 /maps-v4.json
   Cache-Control: no-cache, must-revalidate
 
 /maps-v5.json
+  Cache-Control: no-cache, must-revalidate
+
+/maps-v6.json
   Cache-Control: no-cache, must-revalidate
 
 # 后台管理（构建产物在 dist/admin/，assets 同样哈希命名）

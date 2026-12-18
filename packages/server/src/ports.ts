@@ -6,6 +6,7 @@ import type {
 } from "../../shared/src/index";
 
 export interface ContentRepository {
+  readonly atomicVersionWrites?: boolean;
   read(): Promise<MapConfigV4>;
   /** KV implementation uses a best-effort version check, not an atomic CAS. */
   save(config: MapConfigV4, expectedVersion: number): Promise<void>;

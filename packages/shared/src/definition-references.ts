@@ -17,7 +17,7 @@ export function definitionReferences(c: Pick<MapConfigV4, 'gameMaps' | 'layouts'
   for (const l of c.layouts) {
     if (purged.has(l.gameMapId)) continue;
     add(difficulties, l.mode);
-    for (const id of new Set([...Object.keys(l.floorImages), ...Object.keys(l.floorRegions?.regions ?? {})]))
+    for (const id of new Set([...Object.keys(l.floorImages), ...Object.keys(l.floorRegions?.regions ?? {}), ...Object.keys(l.presentation?.floors ?? {})]))
       add(floors, `${l.gameMapId}/${l.mode}/${id}`);
     for (const e of l.entrances) {
       add(entranceTypes, e.type);

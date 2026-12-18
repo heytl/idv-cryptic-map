@@ -1,15 +1,18 @@
 """Deterministic ZIP packaging, using only Python's standard library."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import zipfile
 
 root = Path(__file__).resolve().parents[2]
-source = root / 'dist' / 'minitool'
-target = root / 'dist' / 'idv-cryptic-map-minitool.zip'
-temporary = root / '.tmp' / 'minitool' / 'package.zip.tmp'
-audit = json.loads((root / '.tmp/minitool/audit.json').read_text(encoding='utf-8'))
+local_verify = os.environ.get('MINITOOL_LOCAL_VERIFY') == '1'
+scratch = root / '.tmp' / ('minitool-local-verify' if local_verify else 'minitool')
+source = scratch / 'artifact' if local_verify else root / 'dist' / 'minitool'
+target = scratch / 'package.zip' if local_verify else root / 'dist' / 'idv-cryptic-map-minitool.zip'
+temporary = scratch / 'package.zip.tmp'
+audit = json.loads((scratch / 'audit.json').read_text(encoding='utf-8'))
 assert audit['result'] == 'pass'
 assert audit['appSha256'] == hashlib.sha256((source / 'app.js').read_bytes()).hexdigest(), 'Audit is stale'
 allowed = {'.html','.css','.js','.png','.jpg','.jpeg','.gif','.webp','.svg','.woff','.woff2','.json'}
@@ -41,5 +44,5 @@ temporary.replace(target)
 report = {'result':'pass','path':target.relative_to(root).as_posix(),'files':len(inventory),
           'zipBytes':target.stat().st_size,'expandedBytes':expanded,
           'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'inventory':inventory}
-(root / '.tmp/minitool/package.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+(scratch / 'package.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
 print(json.dumps({k:v for k,v in report.items() if k != 'inventory'}))

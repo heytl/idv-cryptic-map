@@ -42,6 +42,7 @@ export function compatibilityCss() {
           const match = value.match(/^min\((\d+px), (.*)\)$/);
           if (match) { add(prop, match[2]); add('max-width', match[1]); }
           else if (value === 'min(100%, 320px)') { add(prop, '100%'); add('max-width', '320px'); }
+          else if (prop === 'max-width' && value === 'min(50vw, 14em)') add(prop, '50vw');
           else throw Error('Review CSS min fallback: ' + value);
         }
         if (value.includes('env(safe-area-inset-')) {

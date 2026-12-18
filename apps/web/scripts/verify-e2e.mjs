@@ -39,7 +39,7 @@ try {
   await page.locator("#main-map-img").waitFor();
   await expectCount(before + 1);
   await page.getByRole("button", { name: "一楼", exact: true }).click();
-  await page.waitForURL(/floor1$/);
+  await page.locator('[data-floor="floor1"][aria-pressed="true"]').waitFor();
   await expectCount(before + 1);
   await page.reload();
   await page.locator("#main-map-img").waitFor();
@@ -49,7 +49,7 @@ try {
   await expectCount(before + 3);
   await page.goto(`${base}/#/nightmare/front`);
   await page.locator(".map-card-item").first().waitFor();
-  assert.match(page.url(), /maps\/lady-of-doom\/nightmare\/front/);
+  assert.equal(page.url(), base + "/");
   await page.goto(`${base}/#/v1/map/old`);
   await page.locator(".condition-summary").click();
   await page.getByRole("dialog").getByRole("button", { name: "测试地图", exact: true }).click();
@@ -59,7 +59,8 @@ try {
   await page.locator(".map-card-item").waitFor();
   assert.equal(await page.locator(".map-card-item").count(), 1);
   await page.locator(".map-card-item").click();
-  await page.waitForURL(/second\/hard\/side\/layout\/999/);
+  await page.locator('#main-map-img').waitFor();
+  assert.equal(page.url(), base + '/');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: resolve(shots, "mobile-detail.png") });
   assert(
@@ -84,8 +85,9 @@ try {
   assert.deepEqual(hiddenConfig.layouts, initialConfig.layouts);
   assert.deepEqual(hiddenConfig.gameMaps.find(m => m.id === 'lady-of-doom').difficulties[0].entranceRules,
     initialConfig.gameMaps.find(m => m.id === 'lady-of-doom').difficulties[0].entranceRules);
-  await page.goto(`${base}/#/maps/lady-of-doom/hard/side`);
-  await page.waitForURL(/lady-of-doom\/nightmare\/front$/);
+  await page.goto(base + '/');
+  await page.evaluate(() => localStorage.setItem('idv-catalog-conditions', JSON.stringify({gameMapId:'lady-of-doom',mode:'hard',entrance:'side'})));
+  await page.reload();
   await page.locator('.condition-summary').click();
   assert.equal(await page.getByRole('dialog').getByRole('button', { name: /^困难/ }).count(), 0);
   await page.goto(`${base}/admin/#maps`);

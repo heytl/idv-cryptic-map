@@ -21,3 +21,26 @@ pnpm build:minitool
 可执行 `node scripts/minitool/verify-browser.mjs` 做现代 Chrome 回归。它仅运行本地静态服务，施加严格 CSP，并提供缺失 API 与旧 CSS 的测试条件；不代表 Chrome 61、平台容器或真机已通过验收。交付前还须按当前开发 Skill 重新获取在线规范，核对能力、高消耗标记与性能自检。
 
 上传前使用相同 ZIP 在创服平台模拟器、Android 真机和 iOS 真机验证。此构建命令不会登录、上传、生成预览或送审。
+
+## 本地双路线验证
+
+设置 `MINITOOL_LOCAL_VERIFY=1`，构建、审计、打包和浏览器验证会使用 `.tmp/minitool-local-verify/`。以冻结的旧 V6 Git 快照为基线，用相同的 `MINITOOL_IMAGE_QUALITY` 比较实际 ZIP 字节。以下命令使用 PowerShell，前提是当前 shell 未设置其他小工具来源变量。
+
+```powershell
+$env:MINITOOL_LOCAL_VERIFY = '1'
+$env:MINITOOL_IMAGE_QUALITY = '80'
+$env:MINITOOL_SNAPSHOT_REF = '56fbdcb9fce0656483088400328b17e28db480bf'
+pnpm build:minitool
+Copy-Item .tmp/minitool-local-verify/build.json .tmp/minitool-local-verify/baseline-build.json
+Copy-Item .tmp/minitool-local-verify/package.json .tmp/minitool-local-verify/baseline-package.json
+node scripts/minitool/freeze-route-fixture.mjs
+Remove-Item Env:MINITOOL_SNAPSHOT_REF
+$env:MINITOOL_SOURCE_URL = 'https://snapshot.invalid/maps-v6.json'
+$env:MINITOOL_CAPTURE_DIR = '.tmp/minitool-local-verify/candidate'
+pnpm build:minitool
+node scripts/minitool/verify-browser.mjs
+```
+
+样例在旧快照的首个布局添加横、竖全图和单层视图，复用两条可区分的 SVG 路线及各自的合成 WebP。抓取目录额外保留撤回素材，用来核对最终包只包含公开配置中的引用。旧布局、入口位图及长图裁切坐标保留。浏览器回归在详情中切换各条路线，模拟底图加载失败并核对实际显示的兼容 WebP。样例体积仅用于回归，正式内容须按本次冻结素材重新计量。
+
+静态 `main` 的独立发布器尚需支持 SVG。其媒体枚举只覆盖旧位图字段，抓取器只接受 RIFF/WEBP，不能用它生成含矢量路线的静态站版本。

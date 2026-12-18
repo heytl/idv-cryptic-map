@@ -1,4 +1,5 @@
 import { computed, reactive, watch, type Ref } from "vue";
+import { isContentImageUrl } from "@idv-map/shared/media-paths";
 import { mapsV2, mapsV2Version, publicEndpoint } from "../data/maps-v2";
 
 type CachePhase = "idle" | "running" | "clearing" | "done" | "error";
@@ -23,25 +24,65 @@ export function resetOfflineCacheState(): void {
 }
 
 export function imageUrls(gameMapId: string): string[] {
-  return [
-    ...new Set(
-      mapsV2
-        .filter((l) => l.gameMapId === gameMapId)
-        .flatMap((l) => [
-          ...Object.values(l.floorImages).map((a) => a?.url),
-          ...l.entrances.flatMap((e) => [e.imageUrl, e.thumbUrl]),
-        ])
-        .filter((s): s is string => !!s),
-    ),
-  ];
+  const urls = new Set<string>();
+  for (const layout of mapsV2) {
+    if (layout.gameMapId !== gameMapId) continue;
+    const { presentation, floorRegions } = layout;
+    const hasFull = Boolean(presentation?.full?.horizontal || presentation?.full?.vertical);
+    // 底图目录用兼容全图作封面；只有竖屏时，其键与详情位图不同。
+    if (layout.baseOnly && layout.floorImages.full) urls.add(layout.floorImages.full.url);
+    for (const view of [...Object.values(presentation?.full ?? {}), ...Object.values(presentation?.floors ?? {})]) {
+      if (view?.svgUrl) urls.add(view.svgUrl);
+      if (view?.routeSvgUrl) urls.add(view.routeSvgUrl);
+      if (view?.rasterUrl) urls.add(view.rasterUrl);
+      for (const route of view?.routes ?? []) {
+        urls.add(route.routeSvgUrl);
+        if (route.rasterUrl) urls.add(route.rasterUrl);
+      }
+    }
+    for (const [floor, image] of Object.entries(layout.floorImages)) {
+      if (image?.url && !(floor === 'full' && hasFull) && !presentation?.floors?.[floor]) urls.add(image.url);
+    }
+    // 旧楼层仍可能依赖长图裁切，即使全图已有独立资源。
+    if (hasFull && floorRegions && Object.keys(floorRegions.regions).some(floor => !presentation?.floors?.[floor])) {
+      urls.add(floorRegions.sourceUrl);
+    }
+    for (const entrance of layout.entrances) {
+      if (entrance.vector?.svgUrl) urls.add(entrance.vector.svgUrl);
+      else {
+        urls.add(entrance.imageUrl);
+        urls.add(entrance.thumbUrl);
+      }
+    }
+  }
+  return [...urls];
 }
 
 function markerKey(id: string, version = mapsV2Version.value): string {
-  return `idv_map_offline_v6_${id}_${version}`;
+  const protocol = mapsV2.some(layout => layout.gameMapId === id && layout.baseOnly) ? "v6b" : "v6";
+  return `idv_map_offline_${protocol}_${id}_${version}`;
+}
+
+async function persistImage(cache: Cache, url: string): Promise<void> {
+  // 历史资源使用 8 位哈希，新资源使用完整 SHA-256。
+  if (isContentImageUrl(url) && /\/(?:[a-f0-9]{8}|[a-f0-9]{64})\.(?:webp|svg)$/.test(url)) {
+    const cached = await cache.match(url);
+    if (cached) {
+      const date = Date.parse(cached.headers.get("date") ?? "");
+      // 与 SW 的 365 天有效期一致。Cache.put 只在完整响应体已写入后成功。
+      const expired = date < Date.now() - 365 * 86400000;
+      if (cached.status === 200 && cached.body && !expired) return;
+      // CacheFirst 可能存有不透明响应；移除后重试才能取得可读响应。
+      await cache.delete(url);
+    }
+  }
+  const response = await fetch(url);
+  if (response.status !== 200 || !response.body) throw new Error("图片下载失败");
+  await cache.put(url, response);
 }
 
 function isMapOfflineMarker(storageKey: string, mapId: string): boolean {
-  const match = /^idv_map_offline_v[456]_(.+)_(\d+)$/.exec(storageKey);
+  const match = /^idv_map_offline_v(?:6b|[456])_(.+)_(\d+)$/.exec(storageKey);
   return match?.[1] === mapId;
 }
 
@@ -137,41 +178,25 @@ export function useOfflineCache(gameMapId: Ref<string>) {
 
     let run!: Promise<void>;
     run = (async () => {
-      // First visit may precede SW activation. Persist the config explicitly as well.
-      try {
-        if (typeof caches !== "undefined") {
-          const response = await fetch(publicEndpoint(), { cache: "no-cache" });
-          if (!response.ok) throw new Error("配置下载失败");
-          const config = await response.clone().json();
-          if (config.schemaVersion !== 6) throw new Error("配置格式无效");
-          if (config.dataVersion !== downloadVersion)
-            throw new Error("地图内容已更新，请刷新页面后重新下载离线包");
-          await (
-            await caches.open("maps-config-v6")
-          ).put(publicEndpoint(), response);
-        }
-      } catch (e) {
-        task.phase = "error";
-        task.error =
-          e instanceof Error ? e.message : "地图配置下载失败，请联网重试";
-        task.failedAction = "warm";
-        return;
-      }
+      // 首次下载时 SW 可能尚未接管页面。
+      if (typeof caches === "undefined") throw new Error("当前环境无法保存离线缓存");
+      const endpoint = publicEndpoint();
+      const response = await fetch(endpoint, { cache: "no-cache" });
+      if (!response.ok) throw new Error("配置下载失败");
+      const config = await response.clone().json();
+      if (config.schemaVersion !== 6) throw new Error("配置格式无效");
+      if (config.dataVersion !== downloadVersion)
+        throw new Error("地图内容已更新，请刷新页面后重新下载离线包");
+      await (await caches.open("maps-config-v6")).put(endpoint, response);
       void navigator.storage?.persist?.().catch(() => undefined);
-      const cache =
-        typeof caches !== "undefined"
-          ? await caches.open("map-images-r2").catch(() => null)
-          : null;
+      const cache = await caches.open("map-images-r2");
       let index = 0;
       await Promise.all(
         Array.from({ length: 3 }, async () => {
           while (index < urls.length) {
             const url = urls[index++]!;
             try {
-              const res = await fetch(url);
-              if (!res.ok) throw new Error();
-              if (cache) await cache.put(url, res.clone());
-              await res.arrayBuffer();
+              await persistImage(cache, url);
             } catch {
               task.failed++;
             } finally {
@@ -180,20 +205,17 @@ export function useOfflineCache(gameMapId: Ref<string>) {
           }
         }),
       );
-      if (task.failed) {
-        task.phase = "error";
-        task.error = `${task.failed} 张图片下载失败，请重试`;
-        task.failedAction = "warm";
-      } else {
-        task.phase = "done";
-        task.error = "";
-        task.failedAction = null;
-      }
+      if (task.failed) throw new Error(`${task.failed} 张图片下载失败，请重试`);
+      localStorage.setItem(savedKey, "true");
+      task.phase = "done";
+    })().catch((e: unknown) => {
+      task.phase = "error";
+      task.error = e instanceof Error ? e.message : "离线缓存保存失败，请重试";
+      task.failedAction = "warm";
       try {
-        if (!task.failed) localStorage.setItem(savedKey, "true");
-        else localStorage.removeItem(savedKey);
+        localStorage.removeItem(savedKey);
       } catch {}
-    })().finally(() => {
+    }).finally(() => {
       if (inflight.get(id) === run) inflight.delete(id);
       if (mapsV2Version.value !== downloadVersion) {
         syncMapPhase(id);

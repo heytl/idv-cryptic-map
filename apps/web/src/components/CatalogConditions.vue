@@ -11,6 +11,7 @@ const expanded = ref(false);
 const draftMap = ref(props.gameMapId);
 const draftMode = ref(props.mode);
 const mapName = computed(() => gameMaps.find(m => m.id === props.gameMapId)?.name);
+const guideMaps = computed(() => gameMaps.filter(map => availableModes(map).length));
 const selectedMap = computed(() => gameMaps.find(m => m.id === draftMap.value));
 const modes = computed(() => availableModes(selectedMap.value));
 const allowedEntrances = computed(() => enabledEntranceTypes(selectedMap.value, draftMode.value));
@@ -74,9 +75,9 @@ function onBackdrop(event: MouseEvent) {
         </header>
         <div class="condition-field" role="group" aria-label="地图">
           <span class="condition-label">地图</span>
-          <p v-if="gameMaps.length === 1" class="condition-map-name">{{ gameMaps[0]?.name }}</p>
+          <p v-if="guideMaps.length === 1" class="condition-map-name">{{ guideMaps[0]?.name }}</p>
           <div v-else class="condition-options">
-            <button v-for="map in gameMaps" :key="map.id" type="button" class="tab-btn" :class="{ active: draftMap === map.id }" :aria-pressed="draftMap === map.id" @click="selectMap(map.id)">{{ map.name }}</button>
+            <button v-for="map in guideMaps" :key="map.id" type="button" class="tab-btn" :class="{ active: draftMap === map.id }" :aria-pressed="draftMap === map.id" @click="selectMap(map.id)">{{ map.name }}</button>
           </div>
         </div>
         <div class="condition-field" role="group" aria-label="难度">

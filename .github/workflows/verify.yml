@@ -1,6 +1,10 @@
 name: Shared verification
 on:
   workflow_call:
+    inputs:
+      publish-web-assets:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -27,6 +31,19 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+      - name: Check deployment assets
+        if: inputs.publish-web-assets
+        run: test -s apps/web/dist/index.html && test -s apps/web/dist/admin/index.html && test -s apps/web/dist/sw.js
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.publish-web-assets
+        with:
+          name: web-assets-${{ github.sha }}
+          path: apps/web/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
 
       - name: Verify Node and SQLite service
         run: node deploy/build.mjs && node --test deploy/server.test.mjs

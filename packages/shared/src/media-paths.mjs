@@ -2,8 +2,9 @@
 export const IMAGE_KINDS = Object.freeze({
   full: 'layout/full', floor: 'layout/floor',
   entrance: 'entrance', entranceThumb: 'entrance-thumb',
+  fullVertical: 'layout/full-vertical', route: 'layout/route',
 });
-export const CONTENT_ASSET_PATTERN = /^maps\/(?!.*\.\.)(?:layout\/floor\/[a-f0-9]{64}|(?:entry|entry-thumb|full|floor1|floor2|entrance|entrance-thumb|layout\/(?:full|basement|floor1|floor2))\/[^/\\?#%\s]+)\.webp$/;
+export const CONTENT_ASSET_PATTERN = /^maps\/(?!.*\.\.)(?:(?:layout\/(?:full|full-vertical|floor|route)|entrance|entrance-thumb)\/[a-f0-9]{64}\.(?:webp|svg)|(?:entry|entry-thumb|full|floor1|floor2|entrance|entrance-thumb|layout\/(?:full|basement|floor1|floor2))\/[^/\\?#%\s]+\.webp)$/;
 /** generateSW serializes a RegExp; it cannot capture imported callback helpers. */
 export const CONTENT_IMAGE_URL_PATTERN = new RegExp('/' + CONTENT_ASSET_PATTERN.source.slice(1));
 export function isContentAssetKey(key) {
@@ -11,6 +12,8 @@ export function isContentAssetKey(key) {
 }
 const ROLE_PREFIXES = Object.freeze({
   full: ['maps/layout/full/', 'maps/full/'],
+  fullVertical: ['maps/layout/full-vertical/'],
+  route: ['maps/layout/route/'],
   floor: ['maps/layout/floor/', 'maps/layout/basement/', 'maps/layout/floor1/', 'maps/layout/floor2/', 'maps/floor1/', 'maps/floor2/'],
   entrance: ['maps/entrance/', 'maps/entry/'],
   thumb: ['maps/entrance-thumb/', 'maps/entry-thumb/'],

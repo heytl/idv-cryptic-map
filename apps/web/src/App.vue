@@ -1,38 +1,44 @@
 <script setup lang="ts">
-import { computed, watchEffect } from "vue";
+import { computed, defineAsyncComponent, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { formatBeijingDateDot, formatUpdatedAt } from "@idv-map/shared";
 import OfflineCache from "./components/OfflineCache.vue";
-import { mapsV2UpdatedAt } from "./data/maps-v2";
+import { gameMaps, mapsV2UpdatedAt } from "./data/maps-v2";
 import { projectInfo } from "./data/project-info";
+import { preferredCatalog } from "./catalogPreferences";
+import { currentLayout, returnToCatalog } from "./layoutNavigation";
+import { strategyView } from "./routes";
 
 const route = useRoute();
 const router = useRouter();
 const isAppendix = computed(() =>
   ["about", "changelog"].includes(String(route.name)),
 );
-const showProjectEntry = computed(() =>
-  ["game-maps", "catalog-v2"].includes(String(route.name)),
-);
+const StrategyView = defineAsyncComponent(strategyView);
+const layout = computed(() => currentLayout(router));
+const internalDetail = computed(() => route.name === "home" && !!layout.value);
+const showProjectEntry = computed(() => route.name === "home" && !internalDetail.value);
 const mapsUpdatedAt = computed(() =>
   mapsV2UpdatedAt.value
     ? formatBeijingDateDot(mapsV2UpdatedAt.value) || "时间未知"
     : "",
 );
+const activeGameMapId = computed(() => layout.value?.gameMapId ??
+  (showProjectEntry.value ? preferredCatalog(gameMaps)?.gameMapId : undefined));
 
 const goHome = () => {
-  router.push("/");
+  returnToCatalog(router, layout.value);
 };
 
 // 页面级布局状态：详情页占满高度，目录页使用紧凑页头。
 watchEffect(() => {
   document.body.classList.toggle(
     "strategy-view-active",
-    route.name === "map-v2",
+    internalDetail.value || route.name === "strategy-short",
   );
   document.body.classList.toggle(
     "catalog-v2-view-active",
-    route.name === "catalog-v2",
+    showProjectEntry.value,
   );
   document.body.classList.toggle("about-view-active", isAppendix.value);
 });
@@ -53,7 +59,8 @@ watchEffect(() => {
       <div class="header-decoration right-deco"></div>
     </header>
 
-    <router-view />
+    <StrategyView v-if="internalDetail" />
+    <router-view v-else />
 
     <!-- 页脚 -->
     <footer v-if="!isAppendix" class="app-footer">
@@ -89,12 +96,12 @@ watchEffect(() => {
           <time :datetime="mapsV2UpdatedAt">{{ mapsUpdatedAt }}</time></span
         >
         <span
-          v-if="route.params.gameMapId"
+          v-if="activeGameMapId"
           class="footer-divider"
           aria-hidden="true"
           >·</span
         >
-        <OfflineCache v-if="route.params.gameMapId" />
+        <OfflineCache v-if="activeGameMapId" :game-map-id="activeGameMapId" />
       </div>
     </footer>
   </div>

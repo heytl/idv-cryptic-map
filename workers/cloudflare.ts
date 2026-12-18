@@ -18,13 +18,19 @@ import type {
 } from "../packages/server/src/ports";
 import { requireAuth } from "./auth";
 import type { Env } from "./types";
+import { IMMUTABLE_MEDIA_CACHE, SVG_CONTENT_TYPE } from "./media";
 
 export const CONFIG_V3_KEY = "config:v3:current";
 export const BACKUP_V3_PREFIX = "backups-v3/";
 export const CONFIG_V4_KEY = 'config:v4:current';
 export const BACKUP_V4_PREFIX = 'backups-v4/';
+async function mediaExists(media: Env['MEDIA'], key: string) {
+  return media?.exists ? media.exists(key) : !!(await media?.head(key));
+}
+
 export class CloudflareContent implements ContentRepository {
   constructor(private env: Env) {}
+  get atomicVersionWrites() { return typeof this.env.CONFIG?.compareAndSetCurrent === 'function'; }
   async read(): Promise<MapConfigV4> {
     if (!this.env.CONFIG) throw new ServiceError(503, "content_not_configured");
     const current = await this.env.CONFIG.get<MapConfigV4>(
@@ -44,6 +50,11 @@ export class CloudflareContent implements ContentRepository {
     return normalizeMapConfigV4(v2);
   }
   async save(config: MapConfigV4, expectedVersion: number): Promise<void> {
+    if (this.env.CONFIG?.compareAndSetCurrent) {
+      if (!await this.env.CONFIG.compareAndSetCurrent(JSON.stringify(config), expectedVersion))
+        throw new ServiceError(409, 'version_conflict', '内容已更新，请刷新后重试');
+      return;
+    }
     if ((await this.read()).version !== expectedVersion)
       throw new ServiceError(409, "version_conflict");
     // KV is eventually consistent; this check is not a multi-writer lock.
@@ -55,14 +66,14 @@ export class CloudflareContent implements ContentRepository {
       const baseline = await this.env.CONFIG?.get(CONFIG_V3_KEY) ?? await this.env.CONFIG?.get('config:v2:current');
       if (
         baseline &&
-        !(await this.env.MEDIA.head('backups-v4/v3-baseline.json'))
+        !(await mediaExists(this.env.MEDIA, 'backups-v4/v3-baseline.json'))
       )
         await this.env.MEDIA.put('backups-v4/v3-baseline.json', baseline, {
           httpMetadata: { contentType: "application/json" },
         });
     }
     const key = `${BACKUP_V4_PREFIX}snapshot-v${config.version}.json`;
-    if (!(await this.env.MEDIA.head(key)))
+    if (!(await mediaExists(this.env.MEDIA, key)))
       await this.env.MEDIA.put(key, JSON.stringify(config), {
         httpMetadata: { contentType: "application/json" },
       });
@@ -105,24 +116,27 @@ export class CloudflareAssets implements AssetStorage {
     return o
       ? {
           bytes: await o.arrayBuffer(),
-          contentType: o.httpMetadata?.contentType ?? "image/webp",
+          contentType: key.endsWith('.svg') ? SVG_CONTENT_TYPE : (o.httpMetadata?.contentType ?? "image/webp"),
         }
       : null;
   }
   async exists(key: string) {
-    return !!(await this.env.MEDIA?.head(key));
+    return mediaExists(this.env.MEDIA, key);
   }
-  async put(key: string, bytes: ArrayBuffer, contentType: string) {
+  async put(key: string, bytes: ArrayBuffer, contentType: string, sha256?: string) {
     if (!this.env.MEDIA) throw new ServiceError(503, "media_not_configured");
     await this.env.MEDIA.put(key, bytes, {
+      sha256,
       httpMetadata: {
         contentType,
-        cacheControl: "public, max-age=31536000, immutable",
+        cacheControl: IMMUTABLE_MEDIA_CACHE,
       },
     });
   }
   url(key: string) {
     if (this.env.RELATIVE_MEDIA_URLS === '1') return `/r2/${key}`;
+    // SVG 必须经过 Worker 的响应头策略，即使 WebP 使用独立媒体域名。
+    if (key.endsWith('.svg')) return new URL(`/r2/${key}`, this.origin).href;
     return new URL(
       `${(this.env.IMG_BASE_URL || "/r2").replace(/\/$/, "")}/${key}`,
       this.origin,

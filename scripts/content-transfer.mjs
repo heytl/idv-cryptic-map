@@ -113,7 +113,7 @@ if (action === "export") {
     await api(`/api/admin/v4/assets?key=${encodeURIComponent(asset.key)}`, {
       method: "PUT",
       headers: {
-        "Content-Type": "image/webp",
+        "Content-Type": asset.key.endsWith(".svg") ? "image/svg+xml; charset=utf-8" : "image/webp",
         "X-Content-SHA256": asset.sha256,
       },
       body: b,

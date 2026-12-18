@@ -22,6 +22,7 @@ describe('map-owned entrance classifications', () => {
     const c = fixtureV4(), map = c.gameMaps[0], source = c.layouts.find(l => l.published && !l.deletedAt && l.entrances.some(e => e.type === 'side'))!;
     const second = structuredClone(map);
     second.id = 'second';
+    delete second.season;
     const filter = entranceFilterFor(second, source.mode, 'side')!;
     filter.filterLabel = '颜色';
     filter.filterOptions.forEach(o => o.name = `颜色${o.id}`);

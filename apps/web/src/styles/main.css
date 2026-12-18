@@ -774,6 +774,16 @@ body.catalog-v2-view-active .header-decoration {
   position: relative;
 }
 
+.map-card-item .img-wrapper.is-svg,
+.entry-img-container.is-svg {
+  background-color: #151d23;
+}
+
+.map-card-item .img-wrapper.is-svg img,
+.entry-img-container.is-svg img {
+  object-fit: contain;
+}
+
 .entry-img-container img {
   width: 100%;
   height: 100%;
@@ -1037,12 +1047,14 @@ body.catalog-v2-view-active .header-decoration {
   right: 10px;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   z-index: 10;
   transition: top 0.3s ease;
 }
 
 .tool-btn {
+  box-sizing: border-box;
   width: 40px;
   height: 40px;
   border-radius: 50%;
@@ -1451,12 +1463,6 @@ body.catalog-v2-view-active .header-decoration {
     top: 8px;
     right: 8px;
     gap: 8px;
-  }
-
-  .tool-btn {
-    width: 34px;
-    height: 34px;
-    border-width: 1.5px;
   }
 
   .tool-btn svg {

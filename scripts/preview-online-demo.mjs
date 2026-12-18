@@ -4,6 +4,8 @@ import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { resolve, relative, extname } from "node:path";
 import { createHash } from "node:crypto";
+import { isSpaNavigation, retiredDocumentResponse, shortLayoutPath } from "../deploy/static-assets.mjs";
+import { findOfficialLayoutInConfig, migratePublicOfficialIdentity } from "../packages/shared/src/official-layout.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const dist = resolve(root, "apps/web/dist");
@@ -85,6 +87,7 @@ async function loadConfig() {
       config.layouts=config.layouts.map(l=>({...l,entrances:l.entrances.map(({direction,directionLabel,passage,passageLabel,...e})=>({...e,...(e.type==='front'?(passage?{filterValue:passage,filterLabel:passageLabel}:{}):{filterValue:direction,filterLabel:directionLabel})}))}));
       config.dictionaries={modes,entrances}; config.schemaVersion=6;
     }
+    config = migratePublicOfficialIdentity(config);
     for (const layout of config.layouts) {
       for (const asset of Object.values(layout.floorImages)) asset.url = imageUrl(asset.url);
       if (layout.floorRegions) layout.floorRegions.sourceUrl = imageUrl(layout.floorRegions.sourceUrl);
@@ -129,7 +132,21 @@ createServer(async (req, res) => {
       res.end(req.method === "HEAD" ? undefined : bytes);
       return;
     }
-    const file = resolve(dist, `.${decodeURIComponent(path === "/" ? "/index.html" : path)}`);
+    const accept = req.headers.accept || "";
+    const retired = retiredDocumentResponse(path, req.method, accept);
+    if (retired) { res.writeHead(retired.status, Object.fromEntries(retired.headers)); res.end(); return; }
+    const navigation = isSpaNavigation(path, req.method, accept);
+    const match = path.match(shortLayoutPath);
+    if (match && navigation) {
+      const [, season, difficulty, number] = match;
+      const layouts = findOfficialLayoutInConfig(await loadConfig(), season, difficulty, number);
+      if (layouts.length !== 1) {
+        res.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(req.method === "HEAD" ? undefined : await readFile(resolve(dist, "404.html")));
+        return;
+      }
+    }
+    const file = resolve(dist, `.${decodeURIComponent(path === "/" ? "/index.html" : navigation ? "/index.html" : path)}`);
     if (relative(dist, file).startsWith("..")) { res.writeHead(404); res.end(); return; }
     let bytes;
     try { bytes = await readFile(file); } catch { res.writeHead(404); res.end(); return; }
@@ -142,7 +159,7 @@ createServer(async (req, res) => {
     res.end(JSON.stringify({ error: "线上 demo 读取失败", reason }));
   }
 }).listen(port, "127.0.0.1", () => {
-  console.log(`Local UI: http://127.0.0.1:${port}/#/maps`);
+  console.log(`Local UI: http://127.0.0.1:${port}/`);
   console.log(`Read-only demo: ${endpoint.href}`);
   console.log("Telemetry is discarded locally; admin routes are disabled.");
 });

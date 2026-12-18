@@ -24,6 +24,7 @@ let initialized = false;
 let disposed = false;
 try { compact.value = uni.getStorageSync("idv-catalog-compact") === "1"; } catch { /* Optional preference. */ }
 watch(compact, value => { try { uni.setStorageSync("idv-catalog-compact", value ? "1" : "0"); } catch { /* Session only. */ } });
+const guideMaps = computed(() => config.value?.gameMaps.filter(map => availableModes(map).length) ?? []);
 const mapName = computed(() => config.value?.gameMaps.find(map => map.id === gameMapId.value)?.name ?? "选择地图");
 const catalogCards = computed(() => (config.value?.layouts ?? [])
   .filter(l => l.gameMapId === gameMapId.value && l.mode === mode.value)
@@ -32,6 +33,8 @@ const catalogCards = computed(() => (config.value?.layouts ?? [])
     return entry ? [{ layout, entry }] : [];
   })
   .sort((a, b) => a.layout.sort - b.layout.sort || a.layout.id - b.layout.id));
+const mapNames = computed(() => new Map(config.value?.gameMaps.map(map => [map.id, map.name])));
+const baseLayouts = computed(() => config.value?.layouts.filter(layout => layout.baseOnly) ?? []);
 const cards = computed(() => !filter.value ? catalogCards.value
   : catalogCards.value.filter(({ entry }) => entranceFilterValueV2(entry) === filter.value));
 const entryDefinition = computed(() => entranceFilterFor(config.value?.gameMaps.find(m => m.id === gameMapId.value), mode.value, entrance.value));
@@ -105,6 +108,9 @@ function applyConditions(next: EntranceType) {
   conditionsOpen.value = false;
   catalogPreferences.remember({ gameMapId: gameMapId.value, mode: mode.value, entrance: entrance.value });
 }
+function openBaseLayout(gameMapId: string, layoutId: number) {
+  uni.navigateTo({ url: `/pages/strategy/index?gameMapId=${encodeURIComponent(gameMapId)}&layoutId=${layoutId}` });
+}
 function openLayout(id: number) {
   uni.navigateTo({ url: `/pages/strategy/index?gameMapId=${encodeURIComponent(gameMapId.value)}&layoutId=${id}&entrance=${entrance.value}` });
 }
@@ -139,7 +145,7 @@ onBeforeUnmount(dispose);
       <view v-if="config" class="paper">
         <view class="paper-inner">
           <view class="catalog-toolbar">
-            <button class="condition-summary" aria-label="选择地图、难度和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
+            <button v-if="guideMaps.length" class="condition-summary" aria-label="选择地图、难度和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
               <text>{{ mapName }} · {{ MODE_LABELS[mode] }} · {{ ENTRANCE_LABELS[entrance] }}</text><view class="chevron" />
             </button>
             <view class="density" :class="{ 'compact-active': compact }" role="group" aria-label="卡片密度切换">
@@ -158,6 +164,17 @@ onBeforeUnmount(dispose);
               <view v-for="item in filterMeasurements" :key="item.value" class="filter-face filter-measure-face">{{ item.label }}<text class="count">({{ item.count }})</text></view>
             </view>
           </view>
+          <view v-if="baseLayouts.length">
+            <text>布局底图</text>
+            <view class="cards" :class="{compact}">
+              <button v-for="layout in baseLayouts" :key="layout.id" class="card"
+                @tap="openBaseLayout(layout.gameMapId, layout.id)">
+                <view class="thumbnail"><image :src="layout.floorImages.full?.url" :webp="true" mode="aspectFit" :lazy-load="true" /></view>
+                <text class="card-title">{{ layout.displayName }}</text>
+                <text class="card-direction">{{ mapNames.get(layout.gameMapId) }} · {{ MODE_LABELS[layout.mode] }}</text>
+              </button>
+            </view>
+          </view>
           <view class="cards" :class="{ compact }">
             <button v-for="item in cards" :key="item.entry.id" class="card" hover-class="card-pressed" :aria-label="`${item.layout.displayName}，${item.entry.typeLabel}，${entranceFilterLabelV2(item.entry)}`" @tap="openLayout(item.layout.id)">
               <view class="thumbnail"><image :src="item.entry.thumbUrl" :webp="true" mode="aspectFill" :lazy-load="true" /></view>
@@ -165,7 +182,7 @@ onBeforeUnmount(dispose);
               <text v-if="!compact" class="card-direction">{{ item.entry.typeLabel }} · {{ entranceFilterLabelV2(item.entry) }}</text>
             </button>
           </view>
-          <view v-if="!cards.length" class="status"><text>{{ filter ? "当前筛选下暂无符合条件的布局" : "当前入口下暂无已发布布局" }}</text><button v-if="filter" @tap="filter = ''">显示全部布局</button></view>
+          <view v-if="!cards.length && !baseLayouts.length" class="status"><text>{{ filter ? "当前筛选下暂无符合条件的布局" : "当前入口下暂无已发布布局" }}</text><button v-if="filter" @tap="filter = ''">显示全部布局</button></view>
         </view>
       </view>
       <view class="catalog-footer">
@@ -182,8 +199,8 @@ onBeforeUnmount(dispose);
       <view class="sheet-heading"><view><text class="sheet-title">选择条件</text><text class="sheet-hint">点击入口后立即查看布局</text></view><button class="close" aria-label="关闭条件选择" @tap="conditionsOpen = false">×</button></view>
       <scroll-view :scroll-y="true" class="condition-fields" @touchmove.stop>
         <view class="condition-field"><text class="field-label">地图</text>
-          <text v-if="config.gameMaps.length === 1" class="single-map">{{ config.gameMaps[0]?.name }}</text>
-          <view v-else class="condition-options"><button v-for="map in config.gameMaps" :key="map.id" :class="{ selected: draftMap === map.id }" :aria-pressed="draftMap === map.id" @tap="draftMap = map.id">{{ map.name }}</button></view>
+          <text v-if="guideMaps.length === 1" class="single-map">{{ guideMaps[0]?.name }}</text>
+          <view v-else class="condition-options"><button v-for="map in guideMaps" :key="map.id" :class="{ selected: draftMap === map.id }" :aria-pressed="draftMap === map.id" @tap="draftMap = map.id">{{ map.name }}</button></view>
         </view>
         <view class="condition-field"><text class="field-label">难度</text><text v-if="modes.length === 1" class="single-map">{{ MODE_LABELS[modes[0]!] ?? modes[0] }}</text><view v-else class="condition-options"><button v-for="item in modes" :key="item" :class="{ selected: draftMode === item }" :aria-pressed="draftMode === item" @tap="draftMode = item">{{ MODE_LABELS[item] ?? item }}<text v-if="draftMode === item" class="check">✓</text></button></view></view>
         <view class="condition-field"><text class="field-label">入口</text><view class="condition-options"><button v-for="item in entrances" :key="item" :class="{ selected: draftMap === gameMapId && draftMode === mode && entrance === item }" :aria-pressed="draftMap === gameMapId && draftMode === mode && entrance === item" @tap="applyConditions(item)">{{ ENTRANCE_LABELS[item] ?? item }}<text v-if="draftMap === gameMapId && draftMode === mode && entrance === item" class="check">✓</text></button></view></view>

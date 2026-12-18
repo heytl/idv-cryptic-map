@@ -1,16 +1,69 @@
 import { GAME_MODES, MODE_LABELS, ENTRANCE_TYPES, ENTRANCE_LABELS, FLOOR_ORDER, FLOOR_LABELS, REQUIRED_LAYOUTS, DIRECTIONS_V2, DIRECTION_LABELS, PASSAGES_V2, PASSAGE_LABELS, ENABLED_ENTRANCES, type AssetRef, type PublicEntranceV2 } from './map-v2';
 import { migrateV2ToV3, normalizeEntranceRules, validateMapConfigV3, validPixelRect, type MapConfigV3, type PixelRect, type PublicMapConfigV4, type PublicMapConfigV5 } from './map-v3';
 import { isContentAssetForRole } from './media-paths.mjs';
+import { validLayeredSource, type LayeredSourceV1 } from './layered-source';
 import { definitionReferences } from './definition-references';
+import { migrateOfficialIdentity, migratePublicOfficialIdentity, officialConfigIssues } from './official-layout';
+export { resolveFloorSource } from './map-client';
 export type DifficultyId = string;
 export type EntranceTypeId = string;
 export type FloorId = string;
+export type ViewportOrientation = 'horizontal' | 'vertical';
+interface VectorGeometry {
+  viewBox: string;
+  logicalWidth: number;
+  logicalHeight: number;
+}
+interface RasterGeometry {
+  rasterWidth: number;
+  rasterHeight: number;
+}
+export interface VectorViewRef extends VectorGeometry, RasterGeometry {
+  svgKey: string;
+  rasterKey: string;
+  routeSvgKey?: string;
+  routes?: RouteViewRef[];
+}
+export interface RouteChoice {
+  routeId: string;
+  name: string;
+}
+export interface RouteViewRef extends RouteChoice {
+  routeSvgKey: string;
+  rasterKey: string;
+  deletedAt?: string | null;
+}
+export interface PublicRouteViewV6 extends RouteChoice {
+  routeSvgUrl: string;
+  rasterUrl: string;
+}
+interface LayoutPresentation<View> {
+  full?: Partial<Record<ViewportOrientation, View>>;
+  floors?: Partial<Record<string, View>>;
+}
+export interface LayoutPresentationV4 extends LayoutPresentation<VectorViewRef> {}
+export interface EntranceVectorRef extends VectorGeometry {
+  svgKey: string;
+}
+export interface PublicVectorViewV6 extends VectorGeometry, RasterGeometry {
+  svgUrl: string;
+  rasterUrl: string;
+  routeSvgUrl?: string;
+  routes?: PublicRouteViewV6[];
+}
+export interface PublicLayoutPresentationV6 extends LayoutPresentation<PublicVectorViewV6> {}
+export interface PublicEntranceVectorV6 extends VectorGeometry {
+  svgUrl: string;
+}
 export interface Definition {
   id: string;
   name: string;
   sort: number;
   archived?: boolean;
   deletedAt?: string | null;
+}
+export interface DifficultyDefinition extends Definition {
+  officialCode?: string;
 }
 export interface FloorDefinition extends Definition {
   visible: boolean;
@@ -37,6 +90,7 @@ export interface GameMapV4 {
   name: string;
   sort: number;
   published: boolean;
+  season?: string;
   deletedAt?: string | null;
   purgedAt?: string | null;
   difficulties: MapDifficulty[];
@@ -47,12 +101,16 @@ export interface EntranceV4 {
   filterValue?: string;
   image?: AssetRef;
   thumb?: AssetRef;
+  vector?: EntranceVectorRef;
   deletedAt?: string | null;
 }
 export interface LayoutV4 {
   id: number;
   gameMapId: string;
   mode: string;
+  officialNumber?: string;
+  officialLayoutId?: string;
+  baseOnly?: true;
   modeLocked: boolean;
   name: string;
   displayName: string;
@@ -62,6 +120,8 @@ export interface LayoutV4 {
   deletedAt?: string | null;
   legacyNames?: string[];
   floorImages: Partial<Record<string, AssetRef>>;
+  presentation?: LayoutPresentationV4;
+  layeredSource?: LayeredSourceV1;
   floorRegions?: {
     sourceKey: string;
     imageWidth: number;
@@ -74,7 +134,8 @@ export interface MapConfigV4 {
   schemaVersion: 4;
   version: number;
   updatedAt: string;
-  difficulties: Definition[];
+  officialIdentityVersion?: 1;
+  difficulties: DifficultyDefinition[];
   entranceTypes: EntranceDefinition[];
   gameMaps: GameMapV4[];
   layouts: LayoutV4[];
@@ -87,6 +148,7 @@ export interface PublicEntranceV6 {
   filterLabel?: string;
   imageUrl: string;
   thumbUrl: string;
+  vector?: PublicEntranceVectorV6;
 }
 export interface PublicGameMapV6 extends Omit<GameMapV4, 'deletedAt' | 'purgedAt' | 'difficulties'> {
   difficulties: {
@@ -97,7 +159,7 @@ export interface PublicGameMapV6 extends Omit<GameMapV4, 'deletedAt' | 'purgedAt
     entranceFilters?: Record<string, EntranceFilter>;
   }[];
 }
-export interface PublicLayoutV6 extends Omit<LayoutV4, 'modeLocked' | 'published' | 'deletedAt' | 'floorImages' | 'floorRegions' | 'entrances' | 'legacyNames'> {
+export interface PublicLayoutV6 extends Omit<LayoutV4, 'officialLayoutId' | 'modeLocked' | 'published' | 'deletedAt' | 'floorImages' | 'floorRegions' | 'presentation' | 'layeredSource' | 'entrances' | 'legacyNames'> {
   legacyNames: string[];
   floorImages: Partial<Record<string, {
     url: string;
@@ -109,6 +171,7 @@ export interface PublicLayoutV6 extends Omit<LayoutV4, 'modeLocked' | 'published
     regions: Record<string, PixelRect>;
   };
   entrances: PublicEntranceV6[];
+  presentation?: PublicLayoutPresentationV6;
   /** Client-only reference, attached after validating the wire document. */
   floorDefinitions?: FloorDefinition[];
 }
@@ -118,7 +181,7 @@ export interface PublicMapConfigV6 {
   updatedAt: string;
   defaultFloor: 'full';
   dictionaries: {
-    modes: Definition[];
+    modes: DifficultyDefinition[];
     entrances: EntranceDefinition[];
   };
   gameMaps: PublicGameMapV6[];
@@ -126,6 +189,54 @@ export interface PublicMapConfigV6 {
 }
 export const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(value);
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+function validViewBox(value: unknown) {
+  if (typeof value !== 'string') return false;
+  const parts = value.trim().split(/\s*,\s*|\s+/);
+  if (parts.length !== 4 || !parts.every(p => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(p) && Number.isFinite(Number(p)))) return false;
+  return Number(parts[2]) > 0 && Number(parts[3]) > 0;
+}
+type MediaRole = Parameters<typeof isContentAssetForRole>[1];
+type MediaFormat = '.svg' | '.webp';
+type MediaValidator = (value: unknown, role: MediaRole, extension: MediaFormat) => boolean;
+const mediaKey: MediaValidator = (value, role, extension) =>
+  isContentAssetForRole(value, role) && value.endsWith(extension);
+function validVectorGeometry(view: Record<string, unknown>) {
+  return validViewBox(view.viewBox) && positive(view.logicalWidth) && positive(view.logicalHeight);
+}
+function validEntranceVector(view: unknown, fields: 'Key' | 'Url', media: MediaValidator) {
+  return obj(view) && validVectorGeometry(view) && media(view[`svg${fields}`], 'entrance', '.svg');
+}
+function validPresentation(value: unknown, floors: Set<string>, fields: 'Key' | 'Url', media: MediaValidator) {
+  if (!obj(value)) return false;
+  const names = new Map<string, string>();
+  const validRoutes = (routes: unknown, role: MediaRole) => {
+    if (routes === undefined) return true;
+    if (!Array.isArray(routes)) return false;
+    const ids = new Set<string>();
+    for (const route of routes) {
+      if (!obj(route) || !validId(route.routeId) || route.routeId === 'legacy' || ids.has(route.routeId) ||
+          typeof route.name !== 'string' || !route.name.trim() ||
+          (route.deletedAt !== undefined && (fields === 'Url' ||
+            (route.deletedAt !== null && (typeof route.deletedAt !== 'string' || !Number.isFinite(Date.parse(route.deletedAt)))))) ||
+          (names.has(route.routeId) && names.get(route.routeId) !== route.name) ||
+          !media(route[`routeSvg${fields}`], 'route', '.svg') || !media(route[`raster${fields}`], role, '.webp')) return false;
+      names.set(route.routeId, route.name);
+      ids.add(route.routeId);
+    }
+    return true;
+  };
+  const view = (v: unknown, role: 'full' | 'fullVertical' | 'floor') => obj(v) && validVectorGeometry(v) &&
+    Number.isSafeInteger(v.rasterWidth) && v.rasterWidth > 0 && Number.isSafeInteger(v.rasterHeight) && v.rasterHeight > 0 &&
+    media(v[`svg${fields}`], role, '.svg') && media(v[`raster${fields}`], role, '.webp') &&
+    (v[`routeSvg${fields}`] === undefined || media(v[`routeSvg${fields}`], 'route', '.svg')) && validRoutes(v.routes, role);
+  const { full, floors: floorViews } = value;
+  return (full === undefined || (obj(full) && Object.keys(full).every(direction => direction === 'horizontal' || direction === 'vertical') &&
+    (full.horizontal === undefined || view(full.horizontal, 'full')) &&
+    (full.vertical === undefined || view(full.vertical, 'fullVertical')))) &&
+    (floorViews === undefined || (obj(floorViews) && Object.entries(floorViews).every(([id, v]) =>
+      id !== 'full' && floors.has(id) && view(v, 'floor'))));
+}
 const sorted = <T extends {
   sort: number;
 }>(values: readonly T[]): T[] => [...values].sort((a, b) => a.sort - b.sort);
@@ -164,16 +275,16 @@ export function normalizeMapConfigV4(value: unknown): MapConfigV4 {
   if (!obj(value))
     throw new Error('配置必须是对象');
   if (value.schemaVersion === 2)
-    return migrateV3ToV4(migrateV2ToV3(value as any));
+    return migrateOfficialIdentity(migrateV3ToV4(migrateV2ToV3(value as any)));
   if (value.schemaVersion === 3)
-    return migrateV3ToV4(value as MapConfigV3);
-  const normalized = migrateEntranceFilters(value as MapConfigV4);
+    return migrateOfficialIdentity(migrateV3ToV4(value as MapConfigV3));
+  const normalized = migrateOfficialIdentity(migrateEntranceFilters(value as MapConfigV4));
   const check = validateMapConfigV4(normalized);
   if (!check.valid)
     throw new Error(check.errors.join('\n'));
-  // A validated V4 document is already the request-local JSON value.
   return normalized;
 }
+
 /** Read legacy entrance-owned classifications without writing or sharing drafts. */
 function migrateEntranceFilters<T extends { entranceTypes: EntranceDefinition[]; gameMaps: { difficulties: { difficultyId: string; entranceFilters?: Record<string, EntranceFilter> }[] }[] }>(value: T): T {
   if (!Array.isArray(value.entranceTypes) || !value.entranceTypes.some(e => obj(e) && ('filterLabel' in e || 'filterOptions' in e))) return value;
@@ -220,7 +331,11 @@ export function completeEntrance(e: EntranceV4) {
 export function layoutPublicationIssues(l: LayoutV4, map?: GameMapV4, requireOpen = true): string[] {
   const issues = !l.floorImages.full ? ['缺少全图'] : [];
   const types = configuredEntranceTypes(map, l.mode);
-  if (requireOpen && !l.entrances.some(e => types.includes(e.type) && completeEntrance(e)))
+  if (l.baseOnly) {
+    if (l.entrances.some(e => !e.deletedAt)) issues.push('底图首发不能含入口');
+    const views = [...Object.values(l.presentation?.full ?? {}), ...Object.values(l.presentation?.floors ?? {})];
+    if (views.some(view => view?.routeSvgKey || view?.routes?.length)) issues.push('底图首发不能含路线');
+  } else if (requireOpen && !l.entrances.some(e => types.includes(e.type) && completeEntrance(e)))
     issues.push('至少补齐一个已配置开放入口的入口图');
   return issues;
 }
@@ -248,7 +363,7 @@ export function validateMapConfigV4(value: unknown): {
   errors: string[];
 } {
   try {
-    return validateMapConfigV4Unchecked(obj(value) ? migrateEntranceFilters(value as MapConfigV4) : value);
+    return validateMapConfigV4Unchecked(obj(value) ? migrateOfficialIdentity(migrateEntranceFilters(value as MapConfigV4)) : value);
   }
   catch {
     return { valid: false, errors: ['配置集合或引用结构无效'] };
@@ -315,14 +430,15 @@ function validateMapConfigV4Unchecked(value: unknown): {
           errors.push('入口规则包含无效或重复标识');
       if (Array.isArray(d.entranceRules.allowed) && Array.isArray(d.entranceRules.enabled) && d.entranceRules.enabled.some(t => !d.entranceRules.allowed.includes(t)))
         errors.push('开放入口必须允许录入');
-      if (d.visible && !d.deletedAt && !d.entranceRules.enabled.length)
+      if (d.visible && !d.deletedAt && !d.entranceRules.enabled.length &&
+          !c.layouts.some(layout => layout?.baseOnly && layout.gameMapId === m.id && layout.mode === d.difficultyId))
         errors.push('显示难度请至少配置一个开放入口');
     }
   }
   const layoutIds = new Set<number>(), entranceIds = new Set<string>();
   const entryDefs = new Map(c.entranceTypes.map(e => [e.id, e]));
   for (const l of c.layouts) {
-    if (!obj(l) || !Number.isSafeInteger(l.id) || layoutIds.has(l.id) || typeof l.modeLocked !== 'boolean' || typeof l.published !== 'boolean' || !Number.isFinite(l.sort) || !['name', 'displayName', 'remarks'].every(k => typeof (l as any)[k] === 'string') || !l.name?.trim() || !l.displayName?.trim()) {
+    if (!obj(l) || !Number.isSafeInteger(l.id) || layoutIds.has(l.id) || (l.baseOnly !== undefined && l.baseOnly !== true) || typeof l.modeLocked !== 'boolean' || typeof l.published !== 'boolean' || !Number.isFinite(l.sort) || !['name', 'displayName', 'remarks'].every(k => typeof (l as any)[k] === 'string') || !l.name?.trim() || !l.displayName?.trim()) {
       errors.push('布局身份或元数据无效');
       continue;
     }
@@ -335,7 +451,11 @@ function validateMapConfigV4Unchecked(value: unknown): {
     if ((maps.get(l.gameMapId)?.purgedAt && (!l.deletedAt || l.published)) || (d.deletedAt && !l.deletedAt))
       errors.push(`布局 ${l.id} 关联的地图或难度已移除`);
     const floors = new Set(['full', ...d.floors.map(f => f.id)]);
-    const asset = (a: unknown, role: 'full' | 'floor' | 'entrance' | 'thumb') => obj(a) && isContentAssetForRole(a.key, role);
+    const asset = (a: unknown, role: MediaRole) => obj(a) && mediaKey(a.key, role, '.webp');
+    if (l.presentation !== undefined && !validPresentation(l.presentation, floors, 'Key', mediaKey))
+      errors.push(`布局 ${l.id} 的矢量地图无效`);
+    if (l.layeredSource !== undefined && !validLayeredSource(l))
+      errors.push(`布局 ${l.id} 的分层源与当前底图或输出不符`);
     for (const [id, a] of Object.entries(l.floorImages))
       if (!floors.has(id) || !asset(a, id === 'full' ? 'full' : 'floor'))
         errors.push(`布局 ${l.id} 的楼层图片无效`);
@@ -364,10 +484,13 @@ function validateMapConfigV4Unchecked(value: unknown): {
         errors.push(`布局 ${l.id} 的分类不存在`);
       if ((e.image && !asset(e.image, 'entrance')) || (e.thumb && !asset(e.thumb, 'thumb')))
         errors.push(`布局 ${l.id} 的入口图片无效`);
+      if (e.vector !== undefined && !validEntranceVector(e.vector, 'Key', mediaKey))
+        errors.push(`布局 ${l.id} 的矢量入口无效`);
     }
     if (l.published && !l.deletedAt)
       errors.push(...layoutPublicationIssues(l, maps.get(l.gameMapId), false).map(e => `布局 ${l.id}：${e}`));
   }
+  errors.push(...officialConfigIssues(c.layouts.filter(obj), { gameMaps: c.gameMaps.filter(obj), difficulties: c.difficulties.filter(obj) }));
   if (!errors.length) {
     // Most reads have no deleted definitions; build the index only when needed.
     let refs: ReturnType<typeof definitionReferences> | undefined;
@@ -393,11 +516,31 @@ function validateMapConfigV4Unchecked(value: unknown): {
   return { valid: !errors.length, errors };
 }
 export function assetKeysV4(c: MapConfigV4): string[] {
-  return [...new Set(c.layouts.flatMap(l => [...Object.values(l.floorImages).map(a => a?.key), ...l.entrances.flatMap(e => [e.image?.key, e.thumb?.key])]).filter((k): k is string => !!k))].sort();
+  const keys = c.layouts.flatMap(l => [
+    ...Object.values(l.floorImages).map(a => a?.key),
+    ...[...Object.values(l.presentation?.full ?? {}), ...Object.values(l.presentation?.floors ?? {})]
+      .flatMap(v => v ? [v.svgKey, v.rasterKey, v.routeSvgKey, ...(v.routes ?? []).flatMap(r => [r.routeSvgKey, r.rasterKey])] : []),
+    ...l.entrances.flatMap(e => [e.image?.key, e.thumb?.key, e.vector?.svgKey]),
+  ]);
+  return [...new Set(keys.filter((k): k is string => !!k))].sort();
 }
-export function toPublicMapConfigV6(c: MapConfigV4, base: string): PublicMapConfigV6 {
+export function toPublicMapConfigV6(c: MapConfigV4, base: string, svgBase = base, includeBaseMaps = false): PublicMapConfigV6 {
   c = migrateEntranceFilters(c);
-  const url = (a: AssetRef) => `${base.replace(/\/$/, '')}/${a.key}`;
+  const mediaBase = base.replace(/\/$/, '');
+  const mediaUrl = (key: string) => `${mediaBase}/${key}`;
+  const svgPrefix = svgBase.replace(/\/$/, '');
+  const svgUrl = (key: string) => `${svgPrefix}/${key}`;
+  const url = (a: AssetRef) => mediaUrl(a.key);
+  const publicView = ({ svgKey, rasterKey, routeSvgKey, routes, viewBox, logicalWidth, logicalHeight, rasterWidth, rasterHeight }: VectorViewRef): PublicVectorViewV6 => {
+    const active = routes?.filter(route => !route.deletedAt);
+    return {
+      svgUrl: svgUrl(svgKey), rasterUrl: mediaUrl(rasterKey), ...(routeSvgKey ? { routeSvgUrl: svgUrl(routeSvgKey) } : {}),
+      ...(active?.length ? { routes: active.map(r => ({
+        routeId: r.routeId, name: r.name, routeSvgUrl: svgUrl(r.routeSvgKey), rasterUrl: mediaUrl(r.rasterKey),
+      })) } : {}),
+      viewBox, logicalWidth, logicalHeight, rasterWidth, rasterHeight,
+    };
+  };
   const maps = new Map(c.gameMaps.filter(m => m.published && !m.deletedAt).map(m => [m.id, m]));
   const types = new Map(c.entranceTypes.map(e => [e.id, e]));
   const ready = new Map<string, Set<string>>();
@@ -409,11 +552,13 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string): PublicMapConf
     const enabled = enabledEntranceTypes(m, l.mode);
     const entrances = l.entrances.filter(e => enabled.includes(e.type) && completeEntrance(e)).sort((a, b) => enabled.indexOf(a.type) - enabled.indexOf(b.type)).map(e => {
       const def = types.get(e.type)!;
+      const vector = e.vector;
       return {
-        id: e.id, type: e.type, typeLabel: def.name, ...(e.filterValue ? { filterValue: e.filterValue, filterLabel: d.entranceFilters?.[e.type]?.filterOptions.find(f => f.id === e.filterValue)!.name } : {}), imageUrl: url(e.image!), thumbUrl: url(e.thumb ?? e.image!)
+        id: e.id, type: e.type, typeLabel: def.name, ...(e.filterValue ? { filterValue: e.filterValue, filterLabel: d.entranceFilters?.[e.type]?.filterOptions.find(f => f.id === e.filterValue)!.name } : {}), imageUrl: url(e.image!), thumbUrl: url(e.thumb ?? e.image!),
+        ...(vector ? { vector: { svgUrl: svgUrl(vector.svgKey), viewBox: vector.viewBox, logicalWidth: vector.logicalWidth, logicalHeight: vector.logicalHeight } } : {}),
       };
     });
-    if (!entrances.length)
+    if (!entrances.length && !(includeBaseMaps && l.baseOnly))
       continue;
     const key = `${m.id}/${d.difficultyId}`;
     if (!ready.has(key))
@@ -421,9 +566,19 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string): PublicMapConf
     entrances.forEach(e => ready.get(key)!.add(e.type));
     const ids = new Set(['full', ...d.floors.filter(f => f.visible && !f.deletedAt).map(f => f.id)]);
     const regions = Object.fromEntries(Object.entries(l.floorRegions?.regions ?? {}).filter(([id]) => ids.has(id)));
+    const horizontal = l.presentation?.full?.horizontal, vertical = l.presentation?.full?.vertical;
+    const vectorFloors = Object.entries(l.presentation?.floors ?? {}).flatMap(([id, view]) =>
+      ids.has(id) && view ? [[id, publicView(view)] as const] : []);
+    const presentation: PublicLayoutPresentationV6 = {
+      ...(horizontal || vertical ? { full: { ...(horizontal ? { horizontal: publicView(horizontal) } : {}), ...(vertical ? { vertical: publicView(vertical) } : {}) } } : {}),
+      ...(vectorFloors.length ? { floors: Object.fromEntries(vectorFloors) } : {}),
+    };
     layouts.push({
+      ...(l.baseOnly ? { baseOnly: true as const } : {}),
+      ...(l.officialNumber ? { officialNumber: l.officialNumber } : {}),
       id: l.id, gameMapId: l.gameMapId, mode: l.mode, name: l.name, displayName: l.displayName, remarks: l.remarks, sort: l.sort, legacyNames: l.legacyNames ?? [],
       floorImages: Object.fromEntries(Object.entries(l.floorImages).filter(([id, a]) => ids.has(id) && a).map(([id, a]) => [id, { url: url(a!) }])),
+      ...(presentation.full || presentation.floors ? { presentation } : {}),
       ...(Object.keys(regions).length && l.floorRegions ? {
         floorRegions: {
           sourceUrl: url(l.floorImages.full), imageWidth: l.floorRegions.imageWidth, imageHeight: l.floorRegions.imageHeight, regions
@@ -435,7 +590,7 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string): PublicMapConf
   return {
     schemaVersion: 6, dataVersion: c.version, updatedAt: c.updatedAt, defaultFloor: 'full', dictionaries: { modes: structuredClone(c.difficulties.filter(d => !d.deletedAt && usedModes.has(d.id))), entrances: structuredClone(c.entranceTypes.filter(d => !d.deletedAt && usedTypes.has(d.id))) },
     gameMaps: sorted([...maps.values()]).map(m => ({
-      id: m.id, name: m.name, sort: m.sort, published: true, difficulties: sorted(m.difficulties).filter(d => ready.has(`${m.id}/${d.difficultyId}`)).map(d => ({
+      id: m.id, name: m.name, sort: m.sort, published: true, ...(m.season ? { season: m.season } : {}), difficulties: sorted(m.difficulties).filter(d => ready.has(`${m.id}/${d.difficultyId}`)).map(d => ({
         difficultyId: d.difficultyId, sort: d.sort, floors: sorted(d.floors).filter(f => f.visible && !f.deletedAt).map(f => ({ id: f.id, name: f.name, sort: f.sort, visible: true })), enabledEntrances: d.entranceRules.enabled.filter(e => ready.get(`${m.id}/${d.difficultyId}`)!.has(e)),
         entranceFilters: Object.fromEntries(Object.entries(d.entranceFilters ?? {}).filter(([type]) => ready.get(`${m.id}/${d.difficultyId}`)!.has(type) && d.entranceRules.enabled.includes(type)).map(([type, filter]) => [type, { filterLabel: filter.filterLabel, filterOptions: filter.filterOptions.filter(o => !o.deletedAt).map(o => ({ ...o })) }]))
       }))
@@ -448,7 +603,7 @@ export function projectLegacyConfig(c: MapConfigV4, base: string, protocol: 4 | 
   const modeDefs = new Map(c.difficulties.map(d => [d.id, d]));
   const typeDefs = new Map(c.entranceTypes.map(d => [d.id, d]));
   const maps = new Map(current.gameMaps.map(m => [m.id, m]));
-  const layouts = current.layouts.flatMap(l => {
+  const layouts = current.layouts.flatMap(({ presentation, officialNumber, ...l }) => {
     const mode = GAME_MODES.find(id => id === l.mode);
     if (!mode || modeDefs.get(mode)?.name !== MODE_LABELS[mode])
       return [];
@@ -487,47 +642,59 @@ export function projectLegacyConfig(c: MapConfigV4, base: string, protocol: 4 | 
     }
   } as PublicMapConfigV4 | PublicMapConfigV5;
 }
-export function availableFloors(l: Pick<PublicLayoutV6, 'floorImages' | 'floorRegions' | 'floorDefinitions'>, definitions = l.floorDefinitions): string[] {
-  const order = definitions ? sorted(definitions).filter(f => f.visible && !f.deletedAt).map(f => f.id) : [...new Set([...FLOOR_ORDER.filter(f => f !== 'full'), ...Object.keys(l.floorImages), ...Object.keys(l.floorRegions?.regions ?? {})])].filter(f => f !== 'full');
-  return ['full', ...order].filter(id => !!l.floorImages[id] || !!l.floorRegions?.regions[id]);
+export function availableFloors(l: Pick<PublicLayoutV6, 'floorImages' | 'floorRegions' | 'floorDefinitions' | 'presentation'>, definitions = l.floorDefinitions): string[] {
+  const order = definitions ? sorted(definitions).filter(f => f.visible && !f.deletedAt).map(f => f.id) : [...new Set([
+    ...FLOOR_ORDER.filter(f => f !== 'full'), ...Object.keys(l.floorImages), ...Object.keys(l.floorRegions?.regions ?? {}), ...Object.keys(l.presentation?.floors ?? {}),
+  ])].filter(f => f !== 'full');
+  return ['full', ...order].filter(id => !!l.floorImages[id]?.url || !!l.floorRegions?.regions[id]?.width ||
+    (id === 'full' ? !!(l.presentation?.full?.horizontal || l.presentation?.full?.vertical) : !!l.presentation?.floors?.[id]?.svgUrl));
 }
 export function floorLabel(l: Pick<PublicLayoutV6, 'floorDefinitions'> | undefined, id: string) {
   return id === 'full' ? '全图' : l?.floorDefinitions?.find(f => f.id === id)?.name ?? FLOOR_LABELS[id as keyof typeof FLOOR_LABELS] ?? id;
 }
-export function resolveFloorSource(l: Pick<PublicLayoutV6, 'floorImages' | 'floorRegions'>, id: string) {
-  const r = l.floorRegions, rect = r?.regions[id];
-  if (rect && r)
-    return { url: r.sourceUrl, region: rect, imageWidth: r.imageWidth, imageHeight: r.imageHeight };
-  const a = l.floorImages[id];
-  return a ? { url: a.url, ...(id === 'full' && r ? { imageWidth: r.imageWidth, imageHeight: r.imageHeight } : {}) } : undefined;
-}
-export function isPublicMapConfigV6(v: unknown): v is PublicMapConfigV6 {
+export function isPublicMapConfigV6(v: unknown, includeBaseMaps = false): v is PublicMapConfigV6 {
   try {
-    return validatePublicMapConfigV6(v);
+    return validatePublicMapConfigV6(migratePublicOfficialIdentity(v as PublicMapConfigV6), includeBaseMaps);
   }
   catch {
     return false;
   }
 }
-function validatePublicMapConfigV6(v: unknown): v is PublicMapConfigV6 {
+function validatePublicMapConfigV6(v: unknown, includeBaseMaps: boolean): v is PublicMapConfigV6 {
   if (!obj(v) || v.schemaVersion !== 6 || v.defaultFloor !== 'full' || !Number.isSafeInteger(v.dataVersion) || v.dataVersion < 0 || typeof v.updatedAt !== 'string' || !obj(v.dictionaries) || !Array.isArray(v.dictionaries.modes) || !Array.isArray(v.dictionaries.entrances) || !Array.isArray(v.gameMaps) || !Array.isArray(v.layouts))
     return false;
-  const uri = (x: unknown) => typeof x === 'string' && /^https?:\/\/[^\s]+$/.test(x);
-  const asset = (a: any) => obj(a) && uri(a.url);
+  const assetPath = (x: unknown): string | undefined =>
+    typeof x === 'string' && !/[\s\\]/.test(x) ? /^https?:\/\/[^/?#]+(\/[^?#]*)/.exec(x)?.[1] : undefined;
+  const webpUrl = (x: unknown) => assetPath(x)?.endsWith('.webp') === true;
+  const asset = (a: unknown) => obj(a) && webpUrl(a.url);
+  const media: MediaValidator = (value, role, extension) => {
+    const path = assetPath(value);
+    if (!path) return false;
+    const start = path.lastIndexOf('/maps/');
+    return start >= 0 && mediaKey(path.slice(start + 1), role, extension);
+  };
   const candidate = {
+    officialIdentityVersion: 1 as const,
     schemaVersion: 4, version: v.dataVersion, updatedAt: v.updatedAt, difficulties: v.dictionaries.modes, entranceTypes: v.dictionaries.entrances,
-    gameMaps: v.gameMaps.map((m: any) => obj(m) && Array.isArray(m.difficulties) ? ({ ...m, difficulties: m.difficulties.map((d: any) => obj(d) ? ({ ...d, visible: true, entranceRules: { allowed: d.enabledEntrances, enabled: d.enabledEntrances } }) : d) }) : m),
+    gameMaps: v.gameMaps.map((m: any) => obj(m) && Array.isArray(m.difficulties) ? ({ ...m, difficulties: m.difficulties.map((d: any) => obj(d) ? ({ ...d, visible: !includeBaseMaps || d.enabledEntrances?.length > 0, entranceRules: { allowed: d.enabledEntrances, enabled: d.enabledEntrances } }) : d) }) : m),
     layouts: []
   };
   if (!validateMapConfigV4(candidate).valid)
     return false;
-  if (v.gameMaps.some((m: any) => m.published !== true || !m.difficulties.length || m.difficulties.some((d: any) => !d.enabledEntrances.length)))
+  const baseDifficulties = includeBaseMaps && new Set(v.layouts.filter((l: any) => l?.baseOnly === true).map((l: any) => `${l.gameMapId}/${l.mode}`));
+  if (v.gameMaps.some((m: any) => m.published !== true || !m.difficulties.length || m.difficulties.some((d: any) => !d.enabledEntrances.length && (!baseDifficulties || !baseDifficulties.has(`${m.id}/${d.difficultyId}`)))))
     return false;
   const normalized = migrateEntranceFilters(candidate as MapConfigV4);
   const maps = new Map<string, any>(normalized.gameMaps.map(m => [m.id, m]));
   const ids = new Set<number>(), entries = new Set<string>();
+  if (officialConfigIssues(v.layouts.filter(obj) as PublicLayoutV6[], { gameMaps: v.gameMaps, difficulties: v.dictionaries.modes }).length)
+    return false;
   for (const l of v.layouts) {
-    if (!obj(l) || !Number.isSafeInteger(l.id) || ids.has(l.id) || !['name', 'displayName', 'remarks'].every(k => typeof l[k] === 'string') || !Array.isArray(l.legacyNames) || !l.legacyNames.every((n: any) => typeof n === 'string') || !Number.isFinite(l.sort) || !obj(l.floorImages) || !asset(l.floorImages.full) || !Array.isArray(l.entrances) || !l.entrances.length)
+    if (!obj(l) || !Number.isSafeInteger(l.id) || ids.has(l.id) || !['name', 'displayName', 'remarks'].every(k => typeof l[k] === 'string') || !Array.isArray(l.legacyNames) || !l.legacyNames.every((n: any) => typeof n === 'string') || !Number.isFinite(l.sort) || !obj(l.floorImages) || !asset(l.floorImages.full) || !Array.isArray(l.entrances))
+      return false;
+    if (Object.prototype.hasOwnProperty.call(l, 'layeredSource')) return false;
+    if ('official' in l || 'officialLayoutId' in l) return false;
+    if (l.baseOnly === undefined ? !l.entrances.length : !includeBaseMaps || l.baseOnly !== true || l.entrances.length)
       return false;
     ids.add(l.id);
     const map = maps.get(l.gameMapId) as PublicGameMapV6 | undefined, d = difficultyFor(map, l.mode);
@@ -536,9 +703,15 @@ function validatePublicMapConfigV6(v: unknown): v is PublicMapConfigV6 {
     const floors = new Set(['full', ...d.floors.map(f => f.id)]), used = new Set();
     if (Object.entries(l.floorImages).some(([id, a]) => !floors.has(id) || !asset(a)))
       return false;
+    if (l.presentation !== undefined && !validPresentation(l.presentation, floors, 'Url', media))
+      return false;
+    if (l.baseOnly && [...Object.values(l.presentation?.full ?? {}), ...Object.values(l.presentation?.floors ?? {})]
+      .some(view => obj(view) && (view.routeSvgUrl || view.routes?.length))) return false;
     for (const e of l.entrances) {
       const def = v.dictionaries.entrances.find((t: any) => t.id === e?.type);
-      if (!obj(e) || typeof e.id !== 'string' || !e.id || entries.has(e.id) || used.has(e.type) || !d.enabledEntrances.includes(e.type) || !def || e.typeLabel !== def.name || !uri(e.imageUrl) || !uri(e.thumbUrl) || (e.filterValue !== undefined && !d.entranceFilters?.[e.type]?.filterOptions.some(f => !f.deletedAt && f.id === e.filterValue && f.name === e.filterLabel)))
+      if (!obj(e) || typeof e.id !== 'string' || !e.id || entries.has(e.id) || used.has(e.type) || !d.enabledEntrances.includes(e.type) || !def || e.typeLabel !== def.name || !webpUrl(e.imageUrl) || !webpUrl(e.thumbUrl) || (e.filterValue !== undefined && !d.entranceFilters?.[e.type]?.filterOptions.some(f => !f.deletedAt && f.id === e.filterValue && f.name === e.filterLabel)))
+        return false;
+      if (e.vector !== undefined && !validEntranceVector(e.vector, 'Url', media))
         return false;
       if (e.filterValue === undefined && e.filterLabel !== undefined)
         return false;

@@ -3,64 +3,94 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { prepareImage } from './media-profile.mjs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertSafeSvg, capturedMediaPath, mediaPathPattern } from './vector-media.mjs';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const out = resolve(root, 'dist/minitool');
+const localVerify = process.env.MINITOOL_LOCAL_VERIFY === '1';
+const scratch = resolve(root, localVerify ? '.tmp/minitool-local-verify' : '.tmp/minitool');
+const out = resolve(root, localVerify ? '.tmp/minitool-local-verify/artifact' : 'dist/minitool');
 const deps = await readdir(resolve(root,'node_modules/.pnpm'));
 const acornDir = deps.filter(name => /^acorn@8\./.test(name)).sort().at(-1);
 assert(acornDir, 'Use the existing installed Acorn dependency');
 const require = createRequire(import.meta.url);
 const { parse } = require(resolve(root,'node_modules/.pnpm',acornDir,'node_modules/acorn'));
 const js = await readFile(resolve(out,'app.js'),'utf8');
-const build = JSON.parse(await readFile(resolve(root,'.tmp/minitool/build.json'),'utf8'));
-const expected = JSON.parse(await readFile(resolve(root,build.configPath),'utf8'));
-const { mediaReferences } = await import(pathToFileURL(resolve(root,'.tmp/minitool/static-lib.mjs')).href);
-if (build.source.kind === 'git-snapshot') {
-  for (const [item,key] of mediaReferences(expected)) item[key] = './assets' + item[key];
-} else {
+const build = JSON.parse(await readFile(resolve(scratch,'build.json'),'utf8'));
+const configBytes = await readFile(resolve(root,build.configPath));
+assert.equal(createHash('sha256').update(configBytes).digest('hex'), build.sourceConfigSha256, 'Captured snapshot changed');
+const expected = JSON.parse(configBytes);
+const packagedMedia = new Set((await readdir(resolve(out, 'assets/media'))).map(name => './assets/media/' + name));
+const frozen = build.source.kind === 'git-snapshot';
+let media;
+if (!frozen) {
   const capture = JSON.parse(await readFile(resolve(dirname(resolve(root,build.configPath)),'capture.json'),'utf8'));
-  const media = new Map(capture.mediaIndex.map(item=>[item.source,item.path]));
-  for (const [item,key] of mediaReferences(expected)) {
-    const path = media.get(new URL(item[key],build.source.url).href);
-    assert(path,'Expected captured media'); item[key] = './assets/' + path;
-  }
+  assert.equal(capture.sourceUrl, build.source.url);
+  assert.equal(capture.configSha256, build.sourceConfigSha256);
+  media = new Map(capture.mediaIndex.map(item => [item.source, item.path]));
 }
-if (build.mediaProfile) {
+assert(build.mediaProfile, 'Missing media profile');
+{
   const profile = JSON.parse(await readFile(resolve(root, build.mediaProfile.manifest), 'utf8'));
   assert.equal(profile.quality, build.mediaProfile.quality);
   assert.equal(profile.resize, false);
   const mapping = new Map(profile.assets.map(item => [item.sourcePath, item]));
   const used = new Set();
-  const sourceRoot = build.source.kind === 'git-snapshot' ? resolve(root,'.tmp/minitool',build.snapshotSha,'site') : dirname(resolve(root,build.configPath));
+  const sourceRoot = frozen ? resolve(scratch,build.snapshotSha,'site') : dirname(resolve(root,build.configPath));
   const sharp = profile.quality === null ? null : createRequire(resolve(root,'apps/web/package.json'))('sharp');
-  for (const [item,key] of mediaReferences(expected)) {
-    const sourcePath = item[key].replace(/^\.\/assets\//, '');
+  visitMediaFields(expected, (item, key) => {
+    const url = item[key];
+    const sourcePath = capturedMediaPath(url, media, frozen ? undefined : build.source.url);
     const asset = mapping.get(sourcePath);
     assert(asset, 'Missing media derivation: ' + sourcePath);
-    used.add(sourcePath); item[key] = './assets/' + asset.path;
-  }
+    used.add(sourcePath);
+    item[key] = './assets/' + asset.path;
+  });
   assert.equal(used.size, mapping.size, 'Unexpected or missing derived media');
+  const mediaFiles = (await readdir(resolve(out, 'assets/media'))).map(name => 'media/' + name);
+  assert.deepEqual(new Set(mediaFiles), new Set(profile.assets.map(asset => asset.path)), 'Packaged media differs from the closure');
   for (const asset of profile.assets) {
+    assert(mediaPathPattern.test(asset.sourcePath) && mediaPathPattern.test(asset.path), 'Unexpected media path');
     const original = await readFile(resolve(sourceRoot,asset.sourcePath));
     const output = await readFile(resolve(out,'assets',asset.path));
     assert.equal(createHash('sha256').update(original).digest('hex'),asset.sourceSha256,'Captured source changed');
     assert.equal(createHash('sha256').update(output).digest('hex'),asset.sha256,'Derived media changed');
-    assert.equal(asset.path,`media/${asset.sha256}.webp`);
-    assert.equal(output.length,asset.bytes);
-    if (profile.quality === null) assert.deepEqual(output,original);
+    if (asset.path.endsWith('.svg')) assertSafeSvg(output);
     else {
-      const regenerated = await prepareImage(original,asset.sourcePath,profile.quality,sharp);
-      assert.deepEqual(output,regenerated.bytes,'Derived media does not match declared quality');
-      assert.deepEqual(asset,regenerated.record,'Derived media metadata differs');
+      assert.equal(output.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(output.toString('ascii', 8, 12), 'WEBP');
+      assert.equal(output.readUInt32LE(4) + 8, output.length);
     }
+    assert.equal(asset.path, 'media/' + asset.sha256 + '.' + asset.sourcePath.split('.').at(-1));
+    assert.equal(output.length,asset.bytes);
+    const regenerated = await prepareImage(original,asset.sourcePath,profile.quality,sharp);
+    assert.deepEqual(output,regenerated.bytes,'Derived media does not match declared quality');
+    assert.deepEqual(asset,regenerated.record,'Derived media metadata differs');
   }
 }
 // A parser gate, rather than keyword guesses, catches unsupported final syntax.
 const ast = parse(js, { ecmaVersion: 2017, sourceType: 'script' });
 const forbidden = new Set(['fetch','XMLHttpRequest','WebSocket','EventSource','RTCPeerConnection','Worker','SharedWorker','Function','eval']);
-const bannedMembers = new Set(['serviceWorker','clipboard','execCommand','getCurrentPosition','watchPosition','getDisplayMedia','enumerateDevices','requestFullscreen','webkitRequestFullscreen','WebAssembly','OffscreenCanvas']);
+const bannedMembers = new Set(['fetch','XMLHttpRequest','structuredClone','replaceAll','serviceWorker','clipboard','execCommand','getCurrentPosition','watchPosition','getDisplayMedia','enumerateDevices','requestFullscreen','webkitRequestFullscreen','WebAssembly','OffscreenCanvas']);
 const resources = new Set(); let nodes = 0, snapshots = 0;
+// 独立遍历最终脚本，避免构建与审计因共用字段清单而同时漏掉新路线。
+function visitMediaFields(value, visitField) {
+  for (const [key, field] of Object.entries(value)) {
+    if (key === 'url' || key.endsWith('Url')) visitField(value, key);
+    else if (field && typeof field === 'object') visitMediaFields(field, visitField);
+  }
+}
+function embeddedMedia(value) {
+  const result = new Set();
+  visitMediaFields(value, (item, key) => {
+    const field = item[key], extension = /svgUrl$/i.test(key) ? 'svg' : 'webp';
+    assert.equal(typeof field, 'string', key);
+    assert(field.startsWith('./assets/') && mediaPathPattern.test(field.slice(9)) &&
+      field.endsWith('.' + extension), 'Invalid embedded media URL: ' + key);
+    result.add(field);
+  });
+  return result;
+}
 function constant(node) {
   if (node.type === 'Literal') return node.value;
   if (node.type === 'ArrayExpression') return node.elements.map(constant);
@@ -79,7 +109,9 @@ function visit(node) {
     const version = node.properties.find(property=>property.type==='Property' && (property.key.name ?? property.key.value)==='schemaVersion');
     const layouts = node.properties.find(property=>property.type==='Property' && (property.key.name ?? property.key.value)==='layouts');
     if (version?.value.value === 6 && layouts?.value.type === 'ArrayExpression') {
-      assert.deepEqual(constant(node),expected,'Embedded map snapshot differs from the captured source'); snapshots++;
+      const embedded = constant(node);
+      assert.deepEqual(embeddedMedia(embedded), packagedMedia, 'Embedded URLs and packaged media must match exactly');
+      assert.deepEqual(embedded,expected,'Embedded map snapshot differs from the captured source'); snapshots++;
     }
   }
   if ((node.type === 'CallExpression' || node.type === 'NewExpression') && node.callee.type === 'Identifier') assert(!forbidden.has(node.callee.name), 'Forbidden call: ' + node.callee.name);
@@ -125,5 +157,5 @@ const report = { result:'pass', ecmaVersion:2017, chromeTarget:61, astNodes:node
   jsBytes:Buffer.byteLength(js), cssBytes, highConsumption:false,
   appSha256:createHash('sha256').update(js).digest('hex'),
   scope:'Static package gate; platform simulator, Android and iOS validation pending' };
-await writeFile(resolve(root,'.tmp/minitool/audit.json'),JSON.stringify(report,null,2)+'\n');
+await writeFile(resolve(scratch,'audit.json'),JSON.stringify(report,null,2)+'\n');
 console.log('MINITOOL_AUDIT:'+JSON.stringify(report));

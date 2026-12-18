@@ -9,7 +9,7 @@ export function createContentClient(request: () => Promise<unknown>, onLoaded?: 
       if (pending) return pending;
       if (current && !refresh) return Promise.resolve(current);
       pending = request().then(data => {
-        if (!isPublicMapConfigV5(data)) throw new Error("地图数据版本已更新，请下拉刷新或重新打开后重试");
+        if (!isPublicMapConfigV5(data, true)) throw new Error("地图数据版本已更新，请下拉刷新或重新打开后重试");
         current = hydrateConfigV6(data);
         onLoaded?.(data);
         return data;

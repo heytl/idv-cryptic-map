@@ -19,6 +19,13 @@ const STATUS_MESSAGES: Record<number, string> = {
 };
 
 const KNOWN_ERROR_MESSAGES: Record<string, string> = {
+  invalid_svg: "文件不是有效的地图矢量图，请重新从工具导出后上传",
+  unsafe_svg: "文件包含不受支持的内容（如脚本或外部链接），已被安全拦截，请使用地图工具重新导出",
+  svg_too_large: "地图文件体积过大，请精简后重试",
+  svg_too_complex: "地图元素过于复杂，请重新导出后再试",
+  unsupported_media_type: "不支持的文件格式，请上传 SVG 或常见图片格式",
+  noncanonical_svg: "地图矢量图内容未通过规范校验，请重新上传",
+  asset_key_checksum_mismatch: "地图文件校验信息不一致，请重新上传",
   invalid_image: "上传的图片文件无效，请重新选择图片",
   invalid_webp: "图片格式校验失败，请上传有效的 WebP 图片或重新选择图片",
   invalid_asset_key: "图片资源路径无效，请刷新页面后重试",
@@ -58,6 +65,13 @@ const hasOwn = (obj: object, key: PropertyKey): boolean =>
   Object.prototype.hasOwnProperty.call(obj, key);
 
 const PREFER_MAPPED_CODES = new Set([
+  "invalid_svg",
+  "unsafe_svg",
+  "svg_too_large",
+  "svg_too_complex",
+  "unsupported_media_type",
+  "noncanonical_svg",
+  "asset_key_checksum_mismatch",
   "access_not_configured",
   "unauthorized",
   "forbidden",
@@ -142,15 +156,27 @@ export function restoreConfigV2(key: string, baseVersion: number): Promise<MapCo
 }
 export type UploadKindV2 =
   | "full"
+  | "fullVertical"
   | "floor"
+  | "route"
   | "entrance"
   | "entranceThumb";
+export interface UploadedImageV2 {
+  asset: AssetRef;
+  url: string;
+  mime?: string;
+  viewBox?: string;
+  width?: number;
+  height?: number;
+}
 export function uploadImageV2(
   kind: UploadKindV2,
   file: Blob,
-): Promise<{ asset: AssetRef; url: string }> {
+): Promise<UploadedImageV2> {
+  const svg = file.type === "image/svg+xml" ||
+    (typeof File !== "undefined" && file instanceof File && /\.svg$/i.test(file.name));
   const form = new FormData();
   form.append("kind", kind);
-  form.append("file", file, `${kind}.webp`);
+  form.append("file", file, `${kind}.${svg ? "svg" : "webp"}`);
   return request("/api/admin/v4/images", { method: "POST", body: form });
 }

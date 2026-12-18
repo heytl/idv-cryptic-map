@@ -3,6 +3,7 @@ import {
   beijingDay,
   dayOffset,
   toPublicMapConfigV6,
+  findOfficialLayoutInConfig,
   projectLegacyConfig,
   validateStatsQuery,
   type StatsQuery,
@@ -10,7 +11,8 @@ import {
 import {
   checkedConfig,
   exportContent,
-  preserveIdentities,
+  importContent,
+  restoreContent,
   saveContent,
   ServiceError,
 } from "../packages/server/src/content";
@@ -21,11 +23,13 @@ import {
   CloudflareContent,
   D1Statistics,
 } from "./cloudflare";
-import { handleR2 } from "./media";
+import { handleR2, SVG_CONTENT_TYPE, SVG_RESPONSE_HEADERS } from "./media";
+import { MAX_SVG_BYTES, sanitizeSvg, SvgSanitizeError } from "./svg-sanitizer";
 import { runSnapshot } from "./snapshot";
 import { telemetryClient } from "./telemetry-source";
 import { jsonError, jsonResponse, type Env } from "./types";
 import { IMAGE_KINDS as KINDS, isContentAssetKey } from '../packages/shared/src/media-paths.mjs';
+import { isDocumentRequest, isSpaNavigation, retiredDocumentResponse, seasonDocumentPath, shortLayoutPath } from '../deploy/static-assets.mjs';
 
 const RETIRED = new Set([
   "/maps.json",
@@ -35,9 +39,9 @@ const RETIRED = new Set([
   "/api/preview",
   "/api/restore",
 ]);
-async function bytes(request: Request, max: number): Promise<Uint8Array> {
+async function bytes(request: Request, max: number, limitCode = "body_too_large"): Promise<Uint8Array> {
   if (Number(request.headers.get("Content-Length")) > max)
-    throw new ServiceError(413, "body_too_large");
+    throw new ServiceError(413, limitCode);
   const reader = request.body?.getReader();
   if (!reader) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -48,7 +52,7 @@ async function bytes(request: Request, max: number): Promise<Uint8Array> {
     size += r.value.byteLength;
     if (size > max) {
       await reader.cancel();
-      throw new ServiceError(413, "body_too_large");
+      throw new ServiceError(413, limitCode);
     }
     chunks.push(r.value);
   }
@@ -81,6 +85,19 @@ function webp(buffer: ArrayBuffer) {
     new TextDecoder().decode(b.slice(8, 12)) === "WEBP"
   );
 }
+function looksLikeSvg(file: File, buffer: ArrayBuffer) {
+  return file.type.toLowerCase().includes('svg') || file.name.toLowerCase().endsWith('.svg') ||
+    /^(?:<svg(?=[\s/>]|$)|<\?xml|<!--)/.test(new TextDecoder().decode(buffer.slice(0, 512)).trimStart());
+}
+function checkedSvg(buffer: ArrayBuffer) {
+  try {
+    return sanitizeSvg(new Uint8Array(buffer));
+  } catch (error) {
+    if (error instanceof SvgSanitizeError)
+      throw new ServiceError(error.code === 'svg_too_large' ? 413 : 400, error.code, error.message);
+    throw error;
+  }
+}
 function statsQuery(url: URL): StatsQuery {
   const today = beijingDay();
   const q = {
@@ -94,12 +111,55 @@ function statsQuery(url: URL): StatsQuery {
   return q;
 }
 
+const fileExtension = /\.[a-z0-9]+$/i;
+
+async function documentAsset(request: Request, env: Env, path: string, status = 200) {
+  const url = new URL(request.url);
+  url.pathname = path;
+  url.search = '';
+  const response = await env.ASSETS.fetch(new Request(url, {
+    method: request.method,
+    headers: request.headers,
+  }));
+  if (status === 200) return response;
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', 'no-cache, must-revalidate');
+  return new Response(request.method === 'HEAD' ? null : await response.arrayBuffer(), {
+    status,
+    headers,
+  });
+}
+
+async function shortLayoutDocument(request: Request, env: Env, repo: CloudflareContent) {
+  if (!['GET', 'HEAD'].includes(request.method))
+    return jsonError(405, 'method_not_allowed');
+  if (!isDocumentRequest(request.method, request.headers.get('Accept') || ''))
+    return jsonError(404, 'not_found');
+  const match = new URL(request.url).pathname.match(shortLayoutPath);
+  if (!match)
+    return documentAsset(request, env, '/404', 404);
+  try {
+    const config = await repo.read();
+    const [, season, difficulty, number] = match;
+    const matches = findOfficialLayoutInConfig(toPublicMapConfigV6(config, '/r2', '/r2', true), season, difficulty, number);
+    if (matches.length === 1)
+      return documentAsset(request, env, '/');
+  } catch (error) {
+    if (error instanceof ServiceError && error.status === 503) throw error;
+    if (!(error instanceof ServiceError)) throw error;
+  }
+  return documentAsset(request, env, '/404', 404);
+}
+
 export async function handleRequest(
   request: Request,
   env: Env,
 ): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
+  const accept = request.headers.get('Accept') || '';
+  const retired = retiredDocumentResponse(path, request.method, accept);
+  if (retired) return retired;
   const repo = new CloudflareContent(env);
   const storage = new CloudflareAssets(env, url.origin);
   if (["/maps-v2.json", "/maps-v3.json", "/api/public/v2/maps"].includes(path))
@@ -126,12 +186,14 @@ export async function handleRequest(
       return jsonError(405, "method_not_allowed");
     const config = await repo.read();
     const protocol = path === '/maps-v6.json' ? 6 : path === "/maps-v5.json" ? 5 : 4;
-    const etag = `"maps-v${protocol}-${config.version}${env.RELATIVE_MEDIA_URLS === '1' ? '-relative' : ''}"`;
+    const includeBaseMaps = protocol === 6 && url.searchParams.get("catalog") === "layouts";
+    const etag = `"maps-v${protocol}${includeBaseMaps ? '-layouts' : ''}-${config.version}${env.RELATIVE_MEDIA_URLS === '1' ? '-relative' : ''}${protocol === 6 ? '-official-ssot' : ''}"`;
     const responseHeaders = { ...headers, ETag: etag };
     if (request.headers.get("If-None-Match") === etag)
       return new Response(null, { status: 304, headers: responseHeaders });
     const base = env.RELATIVE_MEDIA_URLS === '1' ? '/r2' : new URL(env.IMG_BASE_URL || "/r2", url.origin).href;
-    const output = protocol === 6 ? toPublicMapConfigV6(config, base) : projectLegacyConfig(config, base, protocol);
+    const svgBase = env.RELATIVE_MEDIA_URLS === '1' ? '/r2' : new URL('/r2', url.origin).href;
+    const output = protocol === 6 ? toPublicMapConfigV6(config, base, svgBase, includeBaseMaps) : projectLegacyConfig(config, base, protocol);
     return request.method === "HEAD"
       ? new Response(null, { headers: responseHeaders })
       : jsonResponse(output, 200, responseHeaders);
@@ -161,6 +223,8 @@ export async function handleRequest(
     if (!(await new CloudflareAuth(env).authenticate(request)))
       return jsonError(401, "unauthorized");
     if (path.startsWith('/api/admin/v3/')) return jsonError(409, 'admin_upgrade_required', '请刷新并使用新版后台');
+    if (path === '/api/admin/v4/capabilities' && request.method === 'GET')
+      return jsonResponse({ layeredSourceWrites: repo.atomicVersionWrites }, 200, { 'Cache-Control': 'no-store' });
     if (path === "/api/admin/v4/maps") {
       if (request.method === "GET")
         return jsonResponse(await repo.read(), 200, {
@@ -184,10 +248,19 @@ export async function handleRequest(
       if (!Object.hasOwn(KINDS, kind) || !(file instanceof File))
         return jsonError(400, "invalid_image");
       const buffer = await file.arrayBuffer();
-      if (!webp(buffer)) return jsonError(400, "invalid_webp");
-      const key = `maps/${KINDS[kind]}/${await hash(buffer)}.webp`;
-      await storage.put(key, buffer, "image/webp");
-      return jsonResponse({ asset: { key }, url: storage.url(key) });
+      if (webp(buffer)) {
+        const digest = await hash(buffer);
+        const key = `maps/${KINDS[kind]}/${digest}.webp`;
+        await storage.put(key, buffer, "image/webp", digest);
+        return jsonResponse({ asset: { key }, url: storage.url(key) });
+      }
+      if (!looksLikeSvg(file, buffer))
+        return jsonError(400, file.name.toLowerCase().endsWith('.webp') ? 'invalid_webp' : 'unsupported_media_type');
+      const { bytes: clean, viewBox, width, height } = checkedSvg(buffer);
+      const digest = await hash(clean.buffer);
+      const key = `maps/${KINDS[kind]}/${digest}.svg`;
+      await storage.put(key, clean.buffer, SVG_CONTENT_TYPE, digest);
+      return jsonResponse({ asset: { key }, url: storage.url(key), mime: 'image/svg+xml', viewBox, width, height });
     }
     if (path === "/api/admin/v4/export" && request.method === "GET")
       return jsonResponse(await exportContent(repo, storage), 200, {
@@ -197,28 +270,34 @@ export async function handleRequest(
       const key = url.searchParams.get("key") || "";
       if (!isContentAssetKey(key))
         return jsonError(400, "invalid_asset_key");
+      const svg = key.endsWith('.svg');
       if (request.method === "GET") {
         const a = await storage.get(key);
         return a
           ? new Response(a.bytes, {
               headers: {
                 "Content-Type": a.contentType,
+                ...(svg ? SVG_RESPONSE_HEADERS : {}),
                 "Cache-Control": "no-store",
               },
             })
           : jsonError(404, "not_found");
       }
       if (request.method === "PUT") {
-        const buffer = (await bytes(request, 20 * 1024 * 1024))
+        const buffer = (await bytes(request, svg ? MAX_SVG_BYTES : 20 * 1024 * 1024, svg ? 'svg_too_large' : undefined))
           .buffer as ArrayBuffer;
-        if (!webp(buffer)) return jsonError(400, "invalid_webp");
+        if (!svg && !webp(buffer)) return jsonError(400, "invalid_webp");
         const digest = await hash(buffer);
         if (request.headers.get("X-Content-SHA256") !== digest)
           return jsonError(400, "checksum_mismatch");
+        if (svg) {
+          if (await hash(checkedSvg(buffer).bytes.buffer) !== digest) return jsonError(400, 'noncanonical_svg');
+          if (!key.endsWith(`/${digest}.svg`)) return jsonError(400, 'asset_key_checksum_mismatch');
+        }
         const existing = await storage.get(key);
         if (existing && (await hash(existing.bytes)) !== digest)
           return jsonError(409, "immutable_asset_conflict");
-        if (!existing) await storage.put(key, buffer, "image/webp");
+        if (!existing) await storage.put(key, buffer, svg ? SVG_CONTENT_TYPE : "image/webp", digest);
         return jsonResponse({ key, sha256: digest });
       }
     }
@@ -247,29 +326,13 @@ export async function handleRequest(
         )
           return jsonError(400, "asset_checksum_mismatch");
       }
-      return jsonResponse(
-        await saveContent(
-          repo,
-          storage,
-          preserveIdentities(config, await repo.read()),
-          b.baseVersion,
-        ),
-      );
+      return jsonResponse(await importContent(repo, storage, config, b.baseVersion));
     }
     if (path === "/api/admin/v4/backups" && request.method === "GET")
       return jsonResponse({ backups: await repo.backups() });
     if (path === "/api/admin/v4/restore" && request.method === "POST") {
       const b = await body(request);
-      const backup = await repo.readBackup(String(b.key));
-      if (!backup) return jsonError(404, "backup_not_found");
-      return jsonResponse(
-        await saveContent(
-          repo,
-          storage,
-          preserveIdentities(backup, await repo.read()),
-          b.baseVersion,
-        ),
-      );
+      return jsonResponse(await restoreContent(repo, storage, String(b.key), b.baseVersion));
     }
     if (
       ["/api/admin/stats", "/api/admin/stats/export"].includes(path) &&
@@ -314,6 +377,13 @@ export async function handleRequest(
     }
     return jsonError(404, "not_found");
   }
+  if (seasonDocumentPath.test(path))
+    return shortLayoutDocument(request, env, repo);
+  if (isSpaNavigation(path, request.method, accept))
+    return documentAsset(request, env, '/');
+  if (path !== '/' && path !== '/index.html' && !/^\/(?:admin)(?:\/|$)/.test(path) &&
+      isDocumentRequest(request.method, accept) && !fileExtension.test(path))
+    return documentAsset(request, env, '/404', 404);
   return env.ASSETS.fetch(request);
 }
 export default {

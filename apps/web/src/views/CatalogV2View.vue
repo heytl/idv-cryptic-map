@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import BaseLayoutDirectory from "./BaseLayoutDirectory.vue";
 import {
   catalogFilterTitle,
   type EntranceType,
   type GameMode,
 } from "@idv-map/shared/dynamic";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRouter } from "vue-router";
+import { preferredCatalog, rememberCatalog } from "../catalogPreferences";
 import CatalogConditions from "../components/CatalogConditions.vue";
 import DensitySwitch from "../components/DensitySwitch.vue";
 import MapCardV2 from "../components/MapCardV2.vue";
@@ -24,16 +26,14 @@ import {
 } from "../data/maps-v2";
 import { retryMapsRoute } from "../v2Navigation";
 
-const route = useRoute();
 const router = useRouter();
 const { compact } = useDensity();
 
-const gameMapId = computed(() => route.params.gameMapId as string);
-const mode = computed(() => route.params.mode as GameMode);
-const entranceType = computed(() => route.params.entrance as EntranceType);
-const activeFilter = computed(
-  () => (route.params.filter as CatalogFilterV2 | undefined) || "all",
-);
+const selection = computed(() => preferredCatalog(gameMaps));
+const gameMapId = computed(() => selection.value?.gameMapId ?? "");
+const mode = computed(() => selection.value?.mode ?? "hard");
+const entranceType = computed(() => selection.value?.entrance ?? "");
+const activeFilter = computed(() => selection.value?.filter ?? "all");
 const gameMap = computed(() => gameMaps.find(m => m.id === gameMapId.value));
 
 const filterTitle = computed(() =>
@@ -121,20 +121,14 @@ onUnmounted(() => {
   document.fonts?.removeEventListener("loadingdone", measureFilterWidth);
 });
 
-function navigate(
-  nextMode: GameMode,
-  nextEntrance: EntranceType,
-  nextFilter: CatalogFilterV2 | "all" = "all",
-) {
-  router.replace(
-    `/maps/${gameMapId.value}/${nextMode}/${nextEntrance}${nextFilter === "all" ? "" : `/${nextFilter}`}`,
-  );
+function selectFilter(filter?: CatalogFilterV2) {
+  if (selection.value) rememberCatalog({ ...selection.value, filter });
 }
 
 function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: EntranceType) {
   const unchanged = nextMapId === gameMapId.value && nextMode === mode.value && nextEntrance === entranceType.value;
-  const filter = unchanged && isCatalogFilterV2(nextEntrance, activeFilter.value, gameMap.value, mode.value) ? activeFilter.value : "all";
-  router.replace(`/maps/${nextMapId}/${nextMode}/${nextEntrance}${filter === "all" ? "" : `/${filter}`}`);
+  const filter = unchanged && isCatalogFilterV2(nextEntrance, activeFilter.value, gameMap.value, mode.value) ? activeFilter.value : undefined;
+  rememberCatalog({ gameMapId: nextMapId, mode: nextMode, entrance: nextEntrance, filter });
 }
 </script>
 
@@ -142,7 +136,7 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
   <main id="catalog-v2-view" class="view-panel active">
     <div class="parchment-card">
       <div class="card-inner">
-        <div v-if="gameMaps.length > 0" class="catalog-controls">
+        <div v-if="selection" class="catalog-controls">
         <CatalogConditions :game-map-id="gameMapId" :mode="mode" :entrance="entranceType" @apply="applyConditions" />
         <div class="v2-filter-toolbar catalog-layout-toolbar" aria-label="地图筛选">
           <div
@@ -161,7 +155,7 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
                 class="tab-btn"
                 :class="{ active: activeFilter === 'all' }"
                 :aria-pressed="activeFilter === 'all'"
-                @click="navigate(mode, entranceType)"
+                @click="selectFilter()"
               >
                 <span class="filter-option-label">全部</span><span
                   v-if="activeFilter === 'all'" class="tab-count-num"
@@ -175,7 +169,7 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
                 :class="{ active: activeFilter === item.value }"
                 :aria-pressed="activeFilter === item.value"
                 :title="activeFilter === item.value ? '再次点击取消筛选，显示全部布局' : `筛选：${item.label}`"
-                @click="navigate(mode, entranceType, activeFilter === item.value ? undefined : item.value)"
+                @click="selectFilter(activeFilter === item.value ? undefined : item.value)"
               >
                 <span class="filter-option-label">{{ item.label }}</span><span
                   v-if="activeFilter === item.value"
@@ -206,7 +200,7 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
             type="button"
             class="tab-btn v2-empty-action"
             :disabled="mapsV2Loading"
-            @click="retryMapsRoute(router, route)"
+            @click="retryMapsRoute(router)"
           >
             重新加载
           </button>
@@ -214,11 +208,12 @@ function applyConditions(nextMapId: string, nextMode: GameMode, nextEntrance: En
             v-else-if="activeFilter !== 'all'"
             type="button"
             class="tab-btn v2-empty-action"
-            @click="navigate(mode, entranceType)"
+            @click="selectFilter()"
           >
             显示全部布局
           </button>
         </div>
+        <BaseLayoutDirectory />
       </div>
     </div>
   </main>

@@ -1,5 +1,6 @@
 import { DEFAULT_FLOOR, FLOOR_ORDER, GAME_MODES, ENTRANCE_TYPES, DIRECTIONS_V2, PASSAGES_V2, type FloorType } from "./map-v2";
-import { validPixelRect, type PublicMapConfigV4, type PublicMapConfigV5, type PublicLayoutV4, type PixelRect } from "./map-v3";
+import { validPixelRect, type PublicMapConfigV4, type PublicMapConfigV5, type PixelRect } from "./map-v3";
+import type { PublicLayoutV6, RouteChoice, ViewportOrientation } from "./map-v4";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string";
@@ -86,10 +87,61 @@ export interface FloorSource {
   region?: PixelRect;
   imageWidth?: number;
   imageHeight?: number;
+  overlayUrl?: string;
+  rasterUrl?: string;
+  isSvg?: boolean;
+  viewBox?: string;
+  orientation?: ViewportOrientation;
+  hasRoute?: boolean;
+}
+
+export function resolveViewportOrientation(width: number, height: number, current?: ViewportOrientation): ViewportOrientation {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return current ?? "horizontal";
+  if (width >= height * 1.05) return "horizontal";
+  if (height >= width * 1.05) return "vertical";
+  return current ?? (width >= height ? "horizontal" : "vertical");
+}
+
+function floorView(layout: Pick<PublicLayoutV6, "presentation">, floor: string, preferred: ViewportOrientation = "horizontal") {
+  const full = layout.presentation?.full;
+  let orientation: ViewportOrientation | undefined;
+  if (floor === "full" && full) {
+    orientation = full[preferred] ? preferred : preferred === "horizontal" ? "vertical" : "horizontal";
+  }
+  const view = floor === "full" ? orientation && full?.[orientation] : layout.presentation?.floors?.[floor];
+  return { view, orientation };
+}
+
+export function availableRoutes(
+  layout: Pick<PublicLayoutV6, "presentation">, floor: string, orientation?: ViewportOrientation,
+): RouteChoice[] {
+  const { view } = floorView(layout, floor, orientation);
+  const choices = view?.routes?.map(({ routeId, name }) => ({ routeId, name })) ?? [];
+  if (view?.routeSvgUrl) choices.unshift({ routeId: "legacy", name: "默认路线" });
+  return choices;
 }
 
 /** Region coordinates always refer to the original image, never CSS/rpx pixels. */
-export function resolveFloorSource(layout: PublicLayoutV4, floor: FloorType): FloorSource | undefined {
+export function resolveFloorSource(
+  layout: Pick<PublicLayoutV6, "floorImages" | "floorRegions" | "presentation">,
+  floor: string,
+  options?: { orientation?: ViewportOrientation; preferRaster?: boolean; routeId?: string | null },
+): FloorSource | undefined {
+  const { view, orientation } = floorView(layout, floor, options?.orientation);
+  if (view?.svgUrl) {
+    const routeId = options?.routeId;
+    const legacy = !!view.routeSvgUrl && (routeId === undefined || routeId === "legacy");
+    const selectedId = routeId === undefined && !legacy ? view.routes?.[0]?.routeId : routeId;
+    const route = selectedId ? view.routes?.find(r => r.routeId === selectedId) : undefined;
+    const overlayUrl = legacy ? view.routeSvgUrl : route?.routeSvgUrl;
+    // 旧槽位的位图已画入路线，隐藏时只能使用纯 SVG 底图。
+    const rasterUrl = route?.rasterUrl ?? (legacy || !view.routeSvgUrl ? view.rasterUrl : undefined);
+    const hasRoute = Boolean(overlayUrl);
+    return options?.preferRaster && rasterUrl
+      ? { url: rasterUrl, imageWidth: view.rasterWidth, imageHeight: view.rasterHeight, isSvg: false, orientation, hasRoute }
+      : { url: view.svgUrl, rasterUrl, overlayUrl, imageWidth: view.logicalWidth,
+          imageHeight: view.logicalHeight, viewBox: view.viewBox, isSvg: true, orientation, hasRoute };
+  }
   const regions = layout.floorRegions;
   const region = floor === "full" ? undefined : regions?.regions[floor];
   if (region && regions) return {

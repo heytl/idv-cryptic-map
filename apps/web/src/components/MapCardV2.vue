@@ -2,16 +2,24 @@
 import type { PublicEntranceV2, PublicLayout } from "@idv-map/shared/dynamic";
 import { useRouter } from "vue-router";
 import { entranceFilterLabelV2 } from "../data/maps-v2";
-import { navState } from "../navState";
+import { openLayout } from "../layoutNavigation";
+import { prefetchLayout } from "../prefetchLayout";
 
 const props = defineProps<{ map: PublicLayout; entrance: PublicEntranceV2 }>();
 const router = useRouter();
 
+function warm() {
+  prefetchLayout(props.map);
+}
+
+function warmHover() {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+    prefetchLayout(props.map);
+  }
+}
+
 function open() {
-  navState.enteredFromCatalog = true;
-  router.push(
-    `/maps/${props.map.gameMapId}/${props.map.mode}/${props.entrance.type}/layout/${props.map.id}`,
-  );
+  openLayout(router, props.map, props.entrance.type);
 }
 </script>
 
@@ -20,11 +28,13 @@ function open() {
     type="button"
     class="map-card-item"
     :data-filter="entrance.filterValue"
+    @pointerdown="warm"
+    @mouseenter="warmHover"
     @click="open"
   >
-    <div class="img-wrapper">
+    <div class="img-wrapper" :class="{ 'is-svg': entrance.vector?.svgUrl }">
       <img
-        :src="entrance.thumbUrl"
+        :src="entrance.vector?.svgUrl ?? entrance.thumbUrl"
         :alt="`${map.displayName} · ${entrance.typeLabel}`"
         loading="lazy"
       />

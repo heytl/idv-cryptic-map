@@ -16,7 +16,7 @@ const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext();
 const page = await context.newPage();
 try {
-  await page.goto(`${base}/#/maps`);
+  await page.goto(base + "/");
   await page.locator(".condition-summary").waitFor();
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload();
@@ -42,7 +42,7 @@ try {
     return i?.complete && i.naturalWidth > 0;
   });
   await page.getByRole("button", { name: "二楼", exact: true }).click();
-  await page.waitForURL(/floor2$/);
+  await page.locator('[data-floor="floor2"][aria-pressed="true"]').waitFor();
   await page.waitForFunction(() => {
     const i = document.querySelector("#main-map-img");
     return i?.complete && i.naturalWidth > 0;
@@ -50,12 +50,12 @@ try {
   assert.equal(await page.locator("#main-map-img").getAttribute("src"), fullUrl);
   assert.equal(await page.locator("#map-wrapper").evaluate(el => el.style.height), "800px");
   await page.getByRole("button", { name: "一楼", exact: true }).click();
-  await page.waitForURL(/floor1$/);
+  await page.locator('[data-floor="floor1"][aria-pressed="true"]').waitFor();
   assert.equal(await page.locator("#main-map-img").getAttribute("src"), fullUrl);
   await page.getByRole("button", { name: "返回手记目录" }).click();
   await page.locator(".map-card-item").waitFor();
   assert.equal(await page.locator(".map-card-item").count(), 1);
-  assert.match(page.url(), /second/);
+  assert.equal(page.url(), base + "/");
   console.log(
     "PASS: SW activation, selected-map package, offline reload, offline floor image, offline catalog",
   );

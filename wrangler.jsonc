@@ -8,11 +8,11 @@
   "main": "workers/index.ts",
   "assets": {
     "directory": "./apps/web/dist",
-    "not_found_handling": "single-page-application",
+    "not_found_handling": "404-page",
     "binding": "ASSETS",
     // /_vercel/* 进 Worker 返回真 404：index.html 里的 Vercel 统计脚本在本部署
     // 不存在，若走 SPA fallback 会以 200 回 HTML，触发页面 SyntaxError 噪音
-    "run_worker_first": ["/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
+    "run_worker_first": ["/S*", "/maps", "/maps/*", "/layouts", "/layouts/*", "/about", "/changelog", "/hard/*", "/nightmare/*", "/v1", "/v1/*", "/legacy", "/legacy/*", "/map", "/map/*", "/dir", "/dir/*", "/v2", "/v2/*", "/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
   },
   "triggers": {
     "crons": ["0 4 * * *"]
@@ -46,9 +46,9 @@
       "routes": [],
       "assets": {
         "directory": "./apps/web/dist",
-        "not_found_handling": "single-page-application",
+        "not_found_handling": "404-page",
         "binding": "ASSETS",
-        "run_worker_first": ["/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
+        "run_worker_first": ["/S*", "/maps", "/maps/*", "/layouts", "/layouts/*", "/about", "/changelog", "/hard/*", "/nightmare/*", "/v1", "/v1/*", "/legacy", "/legacy/*", "/map", "/map/*", "/dir", "/dir/*", "/v2", "/v2/*", "/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
       },
       "vars": {
         "IMG_BASE_URL": "/r2",
@@ -75,9 +75,9 @@
       "triggers": { "crons": [] },
       "assets": {
         "directory": "./apps/web/dist",
-        "not_found_handling": "single-page-application",
+        "not_found_handling": "404-page",
         "binding": "ASSETS",
-        "run_worker_first": ["/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
+        "run_worker_first": ["/S*", "/maps", "/maps/*", "/layouts", "/layouts/*", "/about", "/changelog", "/hard/*", "/nightmare/*", "/v1", "/v1/*", "/legacy", "/legacy/*", "/map", "/map/*", "/dir", "/dir/*", "/v2", "/v2/*", "/maps.json", "/maps-v2.json", "/maps-v3.json", "/maps-v4.json", "/maps-v5.json", "/maps-v6.json", "/telemetry/*", "/api/*", "/r2/*", "/_vercel/*"]
       },
       // 仅测试 Worker 跳过 Access；正式环境仍按顶层 ACCESS_* 配置鉴权。
       "vars": {
@@ -91,7 +91,7 @@
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": ""
       },
-      "kv_namespaces": [{ "binding": "CONFIG", "id": "064adcb553b64bfc9cf19f34b6f3098e" }],
+      "kv_namespaces": [{ "binding": "CONFIG", "id": "00000000000000000000000000000002" }],
       "d1_databases": [{ "binding": "STATS", "database_name": "idv-map-stats-preview", "migrations_dir": "workers/migrations" }],
       "ratelimits": [{ "name": "TELEMETRY_LIMITER", "namespace_id": "1003", "simple": { "limit": 60, "period": 60 } }],
       "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "idv-media-v2-preview" }]

@@ -124,12 +124,16 @@ try {
   // Full image is shared across full/region views; no extra media request or img node.
   const media = [];
   page.on('request', r => { if (r.url().includes('/r2/')) media.push(r.url()); });
-  await page.goto(`${base}/#/maps/${item.gameMapId}/${item.mode}/side/layout/${id}`);
+  await page.addInitScript(({ gameMapId, mode }) => {
+    localStorage.setItem("idv-catalog-conditions", JSON.stringify({ gameMapId, mode, entrance: "side" }));
+  }, item);
+  await page.goto(base + "/");
+  await page.locator(".map-card-item").filter({ has: page.getByText(item.displayName, { exact: true }) }).click();
   await page.waitForFunction(() => document.querySelector('#main-map-img')?.naturalWidth > 0);
   const image = await page.locator('#main-map-img').elementHandle();
   const initialUrl = await image.getAttribute('src'); const mediaCount = media.filter(url => url === initialUrl).length;
   await page.getByRole('button', { name: '一楼', exact: true }).click();
-  await page.waitForURL(/floor1$/);
+  await page.locator('[data-floor="floor1"][aria-pressed="true"]').waitFor();
   assert.equal(await page.locator('#main-map-img').getAttribute('src'), initialUrl);
   assert(await image.evaluate(node => node === document.querySelector('#main-map-img')));
   assert.equal(media.filter(url => url === initialUrl).length, mediaCount);
@@ -144,7 +148,7 @@ try {
   await page.screenshot({ path: '.tmp/screenshots/region-frontend.png' });
   await page.getByTitle('退出全屏').click();
   await page.getByRole('button', { name: '二楼', exact: true }).click();
-  await page.waitForURL(/floor2$/);
+  await page.locator('[data-floor="floor2"][aria-pressed="true"]').waitFor();
   assert.notEqual(await page.locator('#main-map-img').getAttribute('src'), initialUrl);
   // Unsaved adjustment cancellation preserves the existing rectangle.
   await openLayout();

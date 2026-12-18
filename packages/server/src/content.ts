@@ -1,5 +1,6 @@
 import { assetKeysV4 as assetKeys, normalizeMapConfigV4, purgeGameMap, type MapConfigV4, } from "../../shared/src/index";
 import { entranceAvailabilityIssues, entranceFilterFor, layoutPublicationIssues, } from "../../shared/src/map-v4";
+import { verifyLayeredSourceInputs } from "../../shared/src/layered-source";
 import type { AssetStorage, ContentRepository, StatisticsRepository, } from "./ports";
 export class ServiceError extends Error {
   constructor(public status: number, public code: string, message = code) {
@@ -52,12 +53,93 @@ function preserveDefinitionReferences(next: MapConfigV4, current: MapConfigV4) {
         throw new ServiceError(400, 'archived_definition', '停用分类不能新增使用');
 }
 export async function saveContent(repo: ContentRepository, assets: AssetStorage, candidate: unknown, expectedVersion: number, now = new Date()): Promise<MapConfigV4> {
-  if ((candidate as MapConfigV4)?.schemaVersion !== 4)
+  const submitted = candidate as Partial<MapConfigV4> | null;
+  if (submitted?.schemaVersion !== 4)
     throw new ServiceError(409, 'admin_upgrade_required', '请刷新后台后再保存');
-  const config = checkedConfig(candidate);
+  if (Array.isArray(submitted.layouts)) {
+    for (const layout of submitted.layouts) {
+      if (layout && Object.prototype.hasOwnProperty.call(layout, 'official'))
+        throw new ServiceError(400, 'invalid_official_identity', `布局 #${layout.id} 携带旧官方身份，请刷新后台后用局内序号或完整布局号保存`);
+    }
+  }
+  const current = await repo.read();
+  const config = checkedConfig({ ...submitted, officialIdentityVersion: 1 });
+  return writeContent(repo, assets, config, current, expectedVersion, now);
+}
+
+type Layout = MapConfigV4['layouts'][number];
+
+async function verifyLayout(layout: Layout) {
+  const stale = await verifyLayeredSourceInputs(layout);
+  if (stale.length) {
+    const actions = stale.map(dir => dir + (layout.layeredSource!.directions[dir].mode === 'auto' ? ' 需要重新拼版' : ' 需要人工复核'));
+    throw new ServiceError(409, 'layered_source_stale', `布局 ${layout.id}：${actions.join('，')}`);
+  }
+}
+
+function lockedObjects(layout?: Layout) {
+  const result: [string, string][] = [];
+  if (!layout?.layeredSource) return result;
+  for (const floor of layout.layeredSource.floors)
+    result.push([layout.presentation!.floors![floor.floorId]!.svgKey, floor.svgSha256]);
+  for (const dir of ['horizontal', 'vertical'] as const) {
+    const output = layout.layeredSource.directions[dir].output;
+    if (!output) continue;
+    const view = layout.presentation!.full![dir]!;
+    result.push([view.svgKey, output.svgSha256], [view.rasterKey, output.rasterSha256]);
+  }
+  return result;
+}
+
+async function verifyObjects(assets: AssetStorage, layout: Layout, checked: Map<string, string>, previous?: Layout) {
+  const known = new Map(lockedObjects(previous));
+  for (const [key, expected] of lockedObjects(layout)) {
+    if (known.get(key) === expected || checked.get(key) === expected) continue;
+    const obj = await assets.get(key);
+    if (!obj) throw new ServiceError(400, 'missing_asset', `缺少图片：${key}`);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', obj.bytes));
+    if (Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') !== expected)
+      throw new ServiceError(400, 'asset_checksum_mismatch', `分层源对象摘要不符：${key}`);
+    checked.set(key, expected);
+  }
+}
+
+export async function importContent(repo: ContentRepository, assets: AssetStorage, imported: MapConfigV4, expectedVersion: number) {
   const current = await repo.read();
   if (current.version !== expectedVersion)
+    throw new ServiceError(409, 'version_conflict', '内容已更新，请刷新后重试');
+  // 普通导入必须提供原布局，不能借身份合并把清单丢失变成软删除。
+  const importedLayouts = new Map(imported.layouts.map(l => [l.id, l]));
+  for (const layout of current.layouts)
+    if (layout.layeredSource && !importedLayouts.get(layout.id)?.layeredSource)
+      throw missingLayeredSource(layout);
+  const now = new Date();
+  const merged = checkedConfig(preserveIdentities(imported, current, now));
+  return writeContent(repo, assets, merged, current, expectedVersion, now);
+}
+
+function missingLayeredSource(layout: Layout) {
+  return new ServiceError(409, 'layered_source_required', `布局 ${layout.id} 缺少已有分层源，请刷新后台或明确选择同一目标的备份恢复`);
+}
+
+export async function restoreContent(repo: ContentRepository, assets: AssetStorage, key: string, expectedVersion: number) {
+  const backup = await repo.readBackup(key);
+  if (!backup) throw new ServiceError(404, 'backup_not_found');
+  const current = await repo.read();
+  if (current.version !== expectedVersion) throw new ServiceError(409, 'version_conflict', '内容已更新，请刷新后重试');
+  const snapVersion = /snapshot-v(\d+)\.json$/.exec(key);
+  if (snapVersion && Number(snapVersion[1]) !== backup.version)
+    throw new ServiceError(400, 'invalid_backup_version', '备份版本与所选快照不一致');
+  const now = new Date();
+  const candidate = preserveIdentities(checkedConfig(backup), current, now);
+  return writeContent(repo, assets, checkedConfig(candidate), current, expectedVersion, now, backup);
+}
+
+async function writeContent(repo: ContentRepository, assets: AssetStorage, config: MapConfigV4, current: MapConfigV4, expectedVersion: number, now: Date, backup?: MapConfigV4): Promise<MapConfigV4> {
+  if (current.version !== expectedVersion)
     throw new ServiceError(409, "version_conflict", "内容已更新，请刷新后重试");
+  if (!repo.atomicVersionWrites && (config.layouts.some(l => l.layeredSource) || current.layouts.some(l => l.layeredSource)))
+    throw new ServiceError(409, 'layered_write_unavailable', '当前后端没有原子版本写入能力，无法保存分层配置');
   preserveDefinitionReferences(config, current);
   // Keep tombstones: IDs must remain reserved even across restore/import.
   const maps = new Map(config.gameMaps.map((m) => [m.id, m]));
@@ -73,6 +155,13 @@ export async function saveContent(repo: ContentRepository, assets: AssetStorage,
     const next = layouts.get(l.id);
     if (!next || next.gameMapId !== l.gameMapId)
       throw new ServiceError(400, "immutable_layout", "已有布局不可移除或改变地图归属；请使用软删除");
+    if (l.layeredSource && !next.layeredSource && (!backup || next.mode !== l.mode))
+      throw missingLayeredSource(l);
+    if (l.published && next.published && !next.deletedAt && l.entrances.some(e => !e.deletedAt && e.image) &&
+        !next.entrances.some(e => !e.deletedAt && e.image))
+      throw new ServiceError(400, 'invalid_publication', '已有攻略发布时必须保留有效入口');
+    if (!l.baseOnly && next.baseOnly)
+      throw new ServiceError(400, 'immutable_layout', '已有攻略不可改为底图首发');
     if (l.deletedAt && !next.deletedAt)
       throw new ServiceError(400, "retired_id", "已移除布局 ID 不可复用");
     if (l.modeLocked && (next.mode !== l.mode || !next.modeLocked))
@@ -84,10 +173,26 @@ export async function saveContent(repo: ContentRepository, assets: AssetStorage,
     }
   }
   const oldLayouts = new Map(current.layouts.map(l => [l.id, l]));
+  const checkedObjects = new Map<string, string>();
+  if (backup) {
+    for (const layout of [...backup.layouts, ...current.layouts]) {
+      if (!layout.layeredSource) continue;
+      await verifyLayout(layout);
+      await verifyObjects(assets, layout, checkedObjects);
+    }
+  }
+  for (const layout of config.layouts) {
+    if (!layout.layeredSource) continue;
+    const prior = oldLayouts.get(layout.id);
+    if (JSON.stringify(prior) !== JSON.stringify(layout)) {
+      await verifyLayout(layout);
+      await verifyObjects(assets, layout, checkedObjects, prior);
+    }
+  }
   const mapById = new Map(config.gameMaps.map(m => [m.id, m]));
   for (const layout of config.layouts)
     if (layout.published && !layout.deletedAt &&
-      (!oldLayouts.get(layout.id)?.published || oldLayouts.get(layout.id)?.mode !== layout.mode)) {
+      (!oldLayouts.get(layout.id)?.published || oldLayouts.get(layout.id)?.baseOnly !== layout.baseOnly || oldLayouts.get(layout.id)?.mode !== layout.mode)) {
       const issues = layoutPublicationIssues(layout, mapById.get(layout.gameMapId));
       if (issues.length)
         throw new ServiceError(400, "invalid_publication", `布局 ${layout.id}：${issues.join("；")}`);
@@ -95,9 +200,15 @@ export async function saveContent(repo: ContentRepository, assets: AssetStorage,
   const readiness = entranceAvailabilityIssues(config, current);
   if (readiness.length)
     throw new ServiceError(400, "entrance_not_ready", readiness.join("；"));
-  for (const key of assetKeys(config))
-    if (!(await assets.exists(key)))
-      throw new ServiceError(400, "missing_asset", `缺少图片：${key}`);
+  const checkBaseline = backup && (current.layouts.some(l => l.layeredSource) || backup.layouts.some(l => l.layeredSource));
+  const keys = new Set(assetKeys(config));
+  if (checkBaseline) {
+    for (const history of [backup, current])
+      for (const key of assetKeys(history)) keys.add(key);
+  }
+  for (const key of keys)
+    if (!checkedObjects.has(key) && !await assets.exists(key))
+      throw new ServiceError(400, 'missing_asset', `缺少图片：${key}`);
   const next = {
     ...config,
     layouts: config.layouts.map(l => ({ ...l, modeLocked: l.modeLocked || l.published })),
@@ -105,6 +216,11 @@ export async function saveContent(repo: ContentRepository, assets: AssetStorage,
     updatedAt: now.toISOString(),
   };
   await repo.backup(current);
+  if (checkBaseline) {
+    const baseline = await repo.readBackup(`backups-v4/snapshot-v${current.version}.json`);
+    if (JSON.stringify(baseline) !== JSON.stringify(current))
+      throw new ServiceError(409, 'backup_conflict', '恢复前版本与已保存快照不一致');
+  }
   await repo.save(next, expectedVersion);
   return next;
 }

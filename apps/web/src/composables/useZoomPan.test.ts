@@ -146,4 +146,21 @@ describe('map touch and floor swipe integration', () => {
     expect(zoom.canZoomIn.value).toBe(true);
     expect(zoom.canZoomOut.value).toBe(true);
   });
+  it('refits and recenters an untouched map on resize', () => {
+    const { zoom, viewport } = setup();
+    viewport.clientWidth = 600;
+    viewport.clientHeight = 750;
+    zoom.syncViewportResize();
+    expect(zoom.state).toMatchObject({ scale: 0.5, fitScale: 0.5, x: 75, y: 0, rotation: 0 });
+  });
+  it('preserves zoom and rotation when resizing within the new bounds', () => {
+    const { zoom, viewport } = setup();
+    zoom.zoomByFactor(2);
+    zoom.rotateMap();
+    const { scale, x, y, fitScale } = zoom.state;
+    viewport.clientWidth = 390;
+    zoom.syncViewportResize();
+    expect(zoom.state).toMatchObject({ scale, x, y, rotation: 90 });
+    expect(zoom.state.fitScale).toBeGreaterThan(fitScale);
+  });
 });

@@ -1,5 +1,5 @@
-// Two optional preferences; platform Storage is the primary persistence layer.
-const keys = ['idv-catalog-conditions', 'idv-catalog-compact'];
+// 小工具优先使用平台存储。
+const keys = ['idv-catalog-conditions', 'idv-catalog-compact', 'idv-route-preference'];
 const memory = new Map<string, string>();
 const dirty = new Set<string>();
 const ready: (() => void)[] = [];

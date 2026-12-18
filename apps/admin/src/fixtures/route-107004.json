@@ -1,0 +1,91 @@
+{
+  "format": "codex-route",
+  "version": 1,
+  "map": {
+    "id": "107004",
+    "floor": "all",
+    "direction": "horizontal",
+    "width": 6360,
+    "height": 2160
+  },
+  "name": "路线",
+  "items": [
+    {
+      "color": "#ff3b30",
+      "width": 12,
+      "dash": "dashed",
+      "arrow": true,
+      "size": 56,
+      "text": "标注",
+      "icon": "pin",
+      "outlineColor": "#171b22",
+      "outlineWidth": null,
+      "kind": "line",
+      "points": [
+        {
+          "x": 4677,
+          "y": 1737
+        },
+        {
+          "x": 4587,
+          "y": 1737
+        },
+        {
+          "x": 4587,
+          "y": 1197
+        },
+        {
+          "x": 4347,
+          "y": 1197
+        },
+        {
+          "x": 4347,
+          "y": 957
+        }
+      ]
+    },
+    {
+      "color": "#ff3b30",
+      "width": 12,
+      "dash": "dashed",
+      "arrow": false,
+      "size": 100,
+      "text": "标注",
+      "icon": "warning",
+      "outlineColor": "#171b22",
+      "outlineWidth": null,
+      "kind": "icon",
+      "x": 4580.379296727659,
+      "y": 1469.2269092085926
+    }
+  ],
+  "style": {
+    "color": "#ff3b30",
+    "width": 12,
+    "dash": "dashed",
+    "arrow": true,
+    "size": 100,
+    "text": "标注",
+    "icon": "warning",
+    "outlineColor": "#171b22",
+    "outlineWidth": null
+  },
+  "output": {
+    "format": "route",
+    "scale": 1,
+    "background": false,
+    "backgroundColor": "#20242b",
+    "custom": false,
+    "dimensions": {
+      "width": 600,
+      "height": 600,
+      "square": true
+    }
+  },
+  "view": {
+    "x": 2870.4979377448835,
+    "y": 683.8256240819884,
+    "w": 2821.9657874999994,
+    "h": 958.403475
+  }
+}

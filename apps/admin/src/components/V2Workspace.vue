@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import {
-  configuredEntranceTypes,
   layoutPublicationIssues,
-  type EntranceType,
+  deriveOfficialLayoutPath,
   type GameMode,
   type Layout,
 } from "@idv-map/shared/dynamic";
@@ -29,7 +28,7 @@ import {
   ref,
   watch,
 } from "vue";
-import { API_BASE } from "../api-v2";
+import { mediaUrl } from "../layoutMedia";
 import {
   activeMapsV2,
   dismissUndoRemoveV2,
@@ -74,6 +73,9 @@ watch(modeOptions, options=>{if(!options.some(o=>o.value===activeMode.value))act
 const visibleMaps = computed(() =>
   mapLayouts.value.filter((map) => map.mode === activeMode.value),
 );
+function shortPath(map: Layout) {
+  return deriveOfficialLayoutPath(map, { gameMaps: storeV2.gameMaps, difficulties: storeV2.difficulties });
+}
 const hasActiveFilter = computed(
   () => Boolean(searchKeyword.value.trim()) || publishFilter.value !== "all",
 );
@@ -83,7 +85,7 @@ const filteredMaps = computed(() => {
     if (publishFilter.value === "published" && !map.published) return false;
     if (publishFilter.value === "draft" && map.published) return false;
     if (!keyword) return true;
-    const text = `${map.displayName} ${map.remarks ?? ""} ${map.name} #${map.id}`.toLowerCase();
+    const text = `${map.displayName} ${map.remarks ?? ""} ${map.name} #${map.id} ${shortPath(map) ?? ""} ${map.officialLayoutId ?? ""}`.toLowerCase();
     return text.includes(keyword);
   });
 });
@@ -91,9 +93,23 @@ function clearFilter(): void {
   searchKeyword.value = "";
   publishFilter.value = "all";
 }
-function layoutThumbUrl(map: Layout): string {
-  const key = map.entrances.find((e) => !e.deletedAt && e.thumb?.key)?.thumb?.key;
-  return key ? `${API_BASE}/r2/${key}` : "";
+function layoutThumbUrl(map: Layout) {
+  const entrance = map.entrances.find(e => !e.deletedAt && (e.vector?.svgKey || e.thumb?.key || e.image?.key));
+  const key = entrance?.vector?.svgKey ?? entrance?.thumb?.key ?? entrance?.image?.key;
+  return key ? { src: mediaUrl(key), vector: Boolean(entrance?.vector?.svgKey) } : undefined;
+}
+const layoutThumbs = computed(() => new Map(filteredMaps.value.map(map => [map.id, layoutThumbUrl(map)])));
+function hasRoutes(map: Layout) {
+  const { full, floors } = map.presentation ?? {};
+  return [...Object.values(full ?? {}), ...Object.values(floors ?? {})].some(view =>
+    Boolean(view?.routeSvgKey || view?.routes?.some(route => !route.deletedAt)),
+  );
+}
+function singleOrientation(map: Layout) {
+  const { horizontal, vertical } = map.presentation?.full ?? {};
+  if (horizontal && !vertical) return " · 仅横屏全图";
+  if (vertical && !horizontal) return " · 仅竖屏全图";
+  return "";
 }
 const listWrap = ref<HTMLElement>();
 let sortable: Sortable | null = null;
@@ -186,15 +202,6 @@ function undoRemoveMap(): void {
   message.success(`已恢复「${restored.displayName}」`);
 }
 
-function entrancesFor(mode: Layout["mode"], id: number): Layout["entrances"] {
-  const types: readonly EntranceType[] = configuredEntranceTypes(selectedGameMap.value, mode);
-  return types.map((type) => ({
-    id: `${id}-${type}`,
-    type,
-
-  }));
-}
-
 function createMap(): void {
   if (!activeMode.value) return;
   const id = nextIdV2();
@@ -210,7 +217,7 @@ function createMap(): void {
     published: false,
     modeLocked: false,
     floorImages: {},
-    entrances: entrancesFor(mode, id),
+    entrances: [],
   };
   editingIsNew.value = true;
 }
@@ -223,6 +230,13 @@ function editMap(map: Layout): void {
 function copyLayout(map: Layout) {
   const clone: Layout = JSON.parse(JSON.stringify(map));
   clone.id = nextIdV2(); clone.published=false; clone.modeLocked=false; delete clone.deletedAt;
+  delete clone.officialNumber;
+  delete clone.officialLayoutId;
+  // 新布局身份需要重新确认路线与底图的绑定。
+  const withdrawnAt = new Date().toISOString();
+  for (const view of [...Object.values(clone.presentation?.full ?? {}), ...Object.values(clone.presentation?.floors ?? {})])
+    for (const route of view?.routes ?? []) route.deletedAt ??= withdrawnAt;
+  delete clone.layeredSource;
   clone.name = '';
   clone.displayName += '（副本）'; clone.entrances = clone.entrances.filter(e=>!e.deletedAt).map(e=>({...e,id:`entry-${crypto.randomUUID()}`}));
   editing.value=clone; editingIsNew.value=true;
@@ -242,6 +256,7 @@ function applyMap(map: Layout): void {
   editingIsNew.value = false;
   activeMode.value = map.mode;
   markDirtyV2();
+  message.success("已应用到草稿列表，请点击右上角“保存修改”正式生效");
 }
 
 function closeEditor(): void {
@@ -367,10 +382,10 @@ function closeEditor(): void {
             </n-button>
           </div>
         </div>
-        <div class="v2-card-thumb" aria-hidden="true">
+        <div class="v2-card-thumb" :class="{ 'vector-thumb': layoutThumbs.get(map.id)?.vector }" aria-hidden="true">
           <img
-            v-if="layoutThumbUrl(map)"
-            :src="layoutThumbUrl(map)"
+            v-if="layoutThumbs.get(map.id)"
+            :src="layoutThumbs.get(map.id)?.src"
             alt=""
             loading="lazy"
           />
@@ -386,13 +401,18 @@ function closeEditor(): void {
             >
               {{ map.published ? "已发布" : "草稿" }}
             </n-tag>
+            <n-tag v-if="hasRoutes(map)" size="small" :bordered="false" type="info">含路线</n-tag>
           </div>
           <div class="sub">
             #{{ map.id }} · 入口：{{
               map.entrances
                 .filter(item => !item.deletedAt).map((item) => entryLabels[item.type])
                 .join("、") || "无"
-            }}
+            }}{{ singleOrientation(map) }}
+          </div>
+          <div class="sub">
+            官方短链 <code v-if="shortPath(map)">{{ shortPath(map) }}</code><span v-else>未绑定</span>
+            <span v-if="map.officialLayoutId"> · {{ map.officialLayoutId }}</span>
           </div>
           <div
             v-if="layoutPublicationIssues(map, selectedGameMap).length"

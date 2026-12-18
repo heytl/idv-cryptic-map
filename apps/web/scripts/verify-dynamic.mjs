@@ -24,7 +24,12 @@ const errors=[];
 try {
   const context=await browser.newContext({viewport:{width:375,height:844},serviceWorkers:'block'});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(`${base}/#/maps/${mapId}/${mode}/${entry}`);
+  await page.goto(base + "/");
+  await page.locator(".condition-summary").click();
+  const conditions = page.getByRole("dialog");
+  await conditions.getByRole("button", {name:"磷光症", exact:true}).click();
+  await conditions.getByRole("button", {name:"竖井", exact:true}).click();
+  assert.equal(page.url(), base + "/");
   await page.getByRole('button',{name:'蓝色',exact:true}).click();
   await page.locator('.map-card-item').click();
   await page.locator('#main-map-img').waitFor();
@@ -38,13 +43,13 @@ try {
     const descriptor=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'offsetLeft');
     Object.defineProperty(HTMLElement.prototype,'offsetLeft',{...descriptor,get(){if(this.classList.contains('switch-btn'))window.floorLayoutReads++;return descriptor.get.call(this);}});
   });
-  await page.getByRole('button',{name:'负四楼',exact:true}).click();await page.waitForURL(/b4$/);await page.waitForTimeout(300);
+  await page.getByRole('button',{name:'负四楼',exact:true}).click();await page.locator('[data-floor="b4"][aria-pressed="true"]').waitFor();await page.waitForTimeout(300);
   assert.equal(await page.evaluate(()=>window.floorLayoutReads),0,'floor animation reuses measured geometry');
   await page.getByRole('button',{name:'全图',exact:true}).click();
   for(const width of [320,375,390,844]) {
     await page.setViewportSize({width,height:width===844?390:844});
     await page.getByRole('button',{name:'负四楼',exact:true}).click();
-    await page.waitForURL(/b4$/);
+    await page.locator('[data-floor="b4"][aria-pressed="true"]').waitFor();
     await page.waitForTimeout(300);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert(await page.locator('.switch-btn').evaluateAll(nodes=>nodes.every(n=>{const height=n.getBoundingClientRect().height;return height>=26&&height<=32&&parseFloat(getComputedStyle(n).fontSize)>=14;})), 'floor capsules keep their original compact height');
@@ -65,7 +70,7 @@ try {
   assert.equal(extendedSave.status,200,await extendedSave.text());
   await page.setViewportSize({width:320,height:844});await page.reload();
   await page.getByRole('button',{name:'地下观测平台长楼层',exact:true}).click();
-  await page.waitForURL(/lower-observatory$/);await page.waitForTimeout(300);
+  await page.locator('[data-floor="lower-observatory"][aria-pressed="true"]').waitFor();await page.waitForTimeout(300);
   assert(await page.locator('#floor-switch-v2').evaluate(el=>el.scrollWidth>el.clientWidth));
   const aligned=await page.locator('#floor-switch-v2').evaluate(el=>{const a=el.querySelector('.switch-btn.active').getBoundingClientRect(),b=el.querySelector('.floor-indicator').getBoundingClientRect();return Math.abs(a.left-b.left)<2&&Math.abs(a.width-b.width)<2;});
   assert(aligned,'indicator stays aligned in the scrolled content');

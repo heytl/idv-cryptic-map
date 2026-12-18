@@ -39,7 +39,7 @@ try {
   const editor = page.locator('.editor-modal');
   await editor.getByRole('switch').click();
   await page.waitForFunction(() => document.querySelector('[aria-label="布局难度"] .n-base-selection--disabled'));
-  await editor.getByRole('button', { name: '应用（还需保存内容）', exact: true }).click();
+  await editor.getByRole('button', { name: '应用到列表', exact: true }).click();
   const saved = page.waitForResponse(r => r.url().endsWith('/api/admin/v4/maps') && r.request().method() === 'PUT');
   await page.getByRole('button', { name: '保存修改', exact: true }).click();
   assert.equal((await saved).status(), 200);

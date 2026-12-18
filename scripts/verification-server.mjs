@@ -1,6 +1,7 @@
 // Isolated verification only: real Worker handlers, in-memory KV/R2 and SQLite.
-// All referenced media use a local sample WebP, never production downloads.
+// 引用的图片均来自测试夹具。
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve, extname, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,7 +22,21 @@ const config = JSON.parse(
 const l = structuredClone(
   config.layouts.find((l) => l.mode === "hard" && l.published && !l.deletedAt),
 );
+const sourceMap = config.gameMaps.find(map => map.id === l.gameMapId);
+const readyTypes = new Set(l.entrances.filter(e => e.image && !e.deletedAt).map(e => e.type));
+const secondMap = structuredClone(sourceMap);
+if (config.schemaVersion === 4) {
+  for (const difficulty of secondMap.difficulties) {
+    if (difficulty.difficultyId !== l.mode) difficulty.visible = false;
+    else difficulty.entranceRules.enabled = difficulty.entranceRules.enabled.filter(type => readyTypes.has(type));
+  }
+} else {
+  secondMap.modeVisibility = { hard: true, nightmare: false };
+  if (secondMap.entranceRules)
+    secondMap.entranceRules.hard.enabled = secondMap.entranceRules.hard.enabled.filter(type => readyTypes.has(type));
+}
 config.gameMaps.push({
+  ...secondMap,
   id: "second",
   name: "测试地图",
   published: true,
@@ -31,20 +46,38 @@ l.id = 999;
 l.gameMapId = "second";
 l.entrances.forEach((e) => (e.id = `999-${e.type}`));
 config.layouts.push(l);
-const kv = new Map(
-  process.env.TEST_EMPTY === "1"
-    ? []
-    : [["config:v3:current", JSON.stringify(config)]],
-);
 const sample = readFileSync(resolve(root, "scripts/fixtures/layout.webp"));
+const svgType = "image/svg+xml; charset=utf-8";
+const sampleSvg = Buffer.from('<svg height="100" viewBox="0 0 100 100" width="100" xmlns="http://www.w3.org/2000/svg"><rect fill="#345" height="100" width="100"/></svg>');
+const svgDigest = createHash("sha256").update(sampleSvg).digest("hex");
 const objects = new Map();
-if (process.env.TEST_EMPTY !== "1")
-  for (const item of config.layouts)
+if (process.env.TEST_EMPTY !== "1") {
+  for (const item of config.layouts) {
     for (const a of [
       ...Object.values(item.floorImages),
       ...item.entrances.flatMap((e) => [e.image, e.thumb]),
     ])
       if (a) objects.set(a.key, { bytes: sample, type: "image/webp" });
+    const views = [...Object.values(item.presentation?.full ?? {}), ...Object.values(item.presentation?.floors ?? {})];
+    for (const view of views)
+      if (view) objects.set(view.rasterKey, { bytes: sample, type: "image/webp" });
+    for (const vector of [...views, ...item.entrances.map(e => e.vector)]) {
+      if (!vector) continue;
+      for (const field of ["svgKey", "routeSvgKey"]) {
+        if (!vector[field]) continue;
+        // 保持合成资源的键与字节哈希一致，使验证站备份可重新导入。
+        const key = vector[field].replace(/[a-f0-9]{64}\.svg$/, svgDigest + ".svg");
+        vector[field] = key;
+        objects.set(key, { bytes: sampleSvg, type: svgType });
+      }
+    }
+  }
+}
+const kv = new Map(
+  process.env.TEST_EMPTY === "1"
+    ? []
+    : [["config:v" + config.schemaVersion + ":current", JSON.stringify(config)]],
+);
 const db = new DatabaseSync(":memory:");
 db.exec(
   readFileSync(resolve(root, "workers/migrations/0001_statistics.sql"), "utf8"),
@@ -126,6 +159,7 @@ const mime = {
   ".png": "image/png",
   ".ico": "image/x-icon",
   ".webp": "image/webp",
+  ".svg": svgType,
 };
 const env = {
   DEV_DISABLE_AUTH: "1",
@@ -140,7 +174,10 @@ const env = {
     put: async (k, v) => kv.set(k, v),
   },
   MEDIA: {
-    head: async (k) => (objects.has(k) ? { key: k } : null),
+    head: async (k) => {
+      const a = objects.get(k);
+      return a ? { key: k, httpMetadata: { contentType: a.type }, httpEtag: '"fixture"' } : null;
+    },
     put: async (k, value, options) =>
       objects.set(k, {
         bytes: Buffer.from(value),
@@ -183,12 +220,12 @@ const env = {
     fetch: async (req) => {
       const path = decodeURIComponent(new URL(req.url).pathname);
       const dist = resolve(root, "apps/web/dist");
-      let file = resolve(dist, `.${path}`);
+      let file = resolve(dist, `.${path === "/404" ? "/404.html" : path}`);
       if (relative(dist, file).startsWith(".."))
         return new Response(null, { status: 404 });
       if (path.endsWith("/")) file = resolve(file, "index.html");
       if (!existsSync(file)) return new Response(null, { status: 404 });
-      return new Response(readFileSync(file), {
+      return new Response(req.method === "HEAD" ? null : readFileSync(file), {
         headers: {
           "Content-Type": mime[extname(file)] || "application/octet-stream",
           "Cache-Control": "no-cache",

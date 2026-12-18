@@ -1,18 +1,8 @@
 import { computed, ref } from "vue";
 import type { RouteLocationNormalized, Router } from "vue-router";
-import { availableModes, enabledEntranceTypes, defaultEntrance } from "@idv-map/shared/dynamic";
-import { preferredCatalogPath } from "./catalogPreferences";
-import {
-  availableFloors,
-  ensureMapsV2,
-  findEntranceV2,
-  findMapV2,
-  gameMaps,
-  isCatalogFilterV2,
-  isEntranceType,
-  isGameMode,
-  mapsV2Loaded,
-} from "./data/maps-v2";
+import { ensureMapsV2, gameMaps, mapsV2Loaded } from "./data/maps-v2";
+import { findOfficialLayout } from "./data/official-layout";
+import { prefetchLayout } from "./prefetchLayout";
 
 export type RouteLike = Pick<RouteLocationNormalized, "name" | "params" | "path">;
 
@@ -67,7 +57,6 @@ function installEpochHook(router: Router): void {
   }
   if (typeof window !== "undefined" && typeof window.addEventListener === "function" && !hookedWindows.has(window)) {
     hookedWindows.add(window);
-    window.addEventListener("hashchange", bumpNavigationEpoch);
     window.addEventListener("popstate", bumpNavigationEpoch);
   }
 }
@@ -78,41 +67,6 @@ export function installV2Router(router: Router): void {
   router.beforeEach(normalizeV2Route);
 }
 
-function resolveV2RouteLoaded(to: RouteLike) {
-  if (to.name === "game-maps") {
-    const path = preferredCatalogPath(gameMaps);
-    return path ? { path, replace: true } : true;
-  }
-  const gameMapId = String(to.params.gameMapId);
-  const gameMap = gameMaps.find((m) => m.id === gameMapId);
-  if (!gameMap)
-    return { path: "/maps", replace: true };
-  const modes = availableModes(gameMap);
-  const mode = isGameMode(to.params.mode) && modes.includes(to.params.mode) ? to.params.mode : modes[0];
-  if (!mode) return { path: "/maps", replace: true };
-  const requested = to.params.entrance;
-  const entrance =
-    isEntranceType(requested) && enabledEntranceTypes(gameMap, mode).includes(requested)
-      ? requested
-      : defaultEntrance(gameMap, mode);
-  if (!entrance) return { path: "/maps", replace: true };
-  const base = `/maps/${gameMapId}/${mode}/${entrance}`;
-  if (to.name === "catalog-v2") {
-    const filter = to.params.filter;
-    const path =
-      base +
-      (requested === entrance && to.params.mode === mode && filter && isCatalogFilterV2(entrance, filter, gameMap, mode) ? `/${filter}` : "");
-    return to.path === path ? true : { path, replace: true };
-  }
-  const layout = findMapV2(Number(to.params.layoutId), mode, gameMapId);
-  if (!layout || !findEntranceV2(layout, entrance))
-    return { path: base, replace: true };
-  const floor = String(to.params.floor || "full");
-  const validFloor = availableFloors(layout).find((f) => f === floor) || "full";
-  const path = `${base}/layout/${layout.id}${validFloor === "full" ? "" : `/${validFloor}`}`;
-  return path === to.path ? true : { path, replace: true };
-}
-
 /** Normalizes V2 map routes once configuration has loaded; keeps the requested path when loading fails and aborts silently if superseded. */
 export async function normalizeV2Route(to: RouteLike) {
   if (guardStartedEpoch === navigationEpoch) {
@@ -121,7 +75,7 @@ export async function normalizeV2Route(to: RouteLike) {
   guardStartedEpoch = navigationEpoch;
   currentEpoch.value = navigationEpoch;
   const myEpoch = navigationEpoch;
-  if (!["game-maps", "catalog-v2", "map-v2"].includes(String(to.name)))
+  if (!["home", "strategy-short"].includes(String(to.name)))
     return true;
   const alreadyLoaded = mapsV2Loaded.value || gameMaps.length > 0;
   if (!(await ensureMapsV2()))
@@ -131,11 +85,15 @@ export async function normalizeV2Route(to: RouteLike) {
     markSuperseded(false);
     return false;
   }
-  return resolveV2RouteLoaded(to);
+  if (to.name === "strategy-short") {
+    const match = findOfficialLayout(to.params.officialSeason, to.params.officialDifficulty, to.params.officialNumber);
+    if (match.status === "ok") prefetchLayout(match.layout);
+  }
+  return true;
 }
 
-/** Retries map loading in place and normalizes the current route once data arrives unless a newer navigation took over. */
-export async function retryMapsRoute(router: Router, route: RouteLike): Promise<void> {
+/** 就地重试；新导航接管后不再为旧详情发送访问统计。 */
+export async function retryMapsRoute(router: Router): Promise<void> {
   installEpochHook(router);
   const startEpoch = navigationEpoch;
   const alreadyLoaded = mapsV2Loaded.value || gameMaps.length > 0;
@@ -144,18 +102,7 @@ export async function retryMapsRoute(router: Router, route: RouteLike): Promise<
   try {
     if (!(await ensureMapsV2())) return;
     if (!alreadyLoaded) await Promise.resolve();
-    if (navigationEpoch !== startEpoch) {
-      markSuperseded(true);
-      return;
-    }
-    const target = resolveV2RouteLoaded(route);
-    if (navigationEpoch !== startEpoch) {
-      markSuperseded(true);
-      return;
-    }
-    if (target && typeof target === "object" && "path" in target) {
-      await router.replace(target.path);
-    }
+    if (navigationEpoch !== startEpoch) markSuperseded(true);
   } finally {
     activeRetries -= 1;
     if (activeRetries === 0) mapsRouteRetrying.value = false;

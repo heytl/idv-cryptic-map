@@ -25,7 +25,7 @@ function setup() {
     if (name === "requestFloor") result = (data as any) === 1 ? "next" : "previous";
   });
   const owner = { getState: () => state, selectComponent: (selector: string) => ({ setStyle: selector === ".map-surface" ? mapStyle : setStyle }), callMethod };
-  const config = { width: 375, height: 500, imageWidth: 375, imageHeight: 500, scale: 1, revision: 0, busy: false, previous: true, next: true, serial: 0, offset: 0, duration: 0 };
+  const config = { width: 375, height: 500, imageWidth: 375, imageHeight: 500, scale: 1, rotation: 0, revision: 0, busy: false, previous: true, next: true, serial: 0, offset: 0, duration: 0 };
   module.exports.configure(config, undefined, owner);
   setStyle.mockClear();
   return { motion: module.exports, owner, setStyle, mapStyle, callMethod, config, result: () => result };
@@ -88,6 +88,17 @@ describe("view-layer floor motion", () => {
     s.motion.end(event([touch(-300, 50)], true), s.owner);
     expect(s.result()).toBeUndefined();
     expect(s.callMethod).toHaveBeenCalledWith("onScale", { detail: { scale: 2 } });
+  });
+  it("preserves view-layer pinch and its focal point during resize until a new source resets it", () => {
+    const s = setup();
+    s.motion.start(event([touch(100), touch(200, 100, 2)]), s.owner);
+    s.motion.move(event([touch(50), touch(250, 100, 2)]), s.owner);
+    s.motion.end(event([touch(50)], true), s.owner);
+    const resized = { ...s.config, width: 395 };
+    s.motion.configure(resized, s.config, s.owner);
+    expect(s.mapStyle.mock.lastCall![0].transform).toBe("translate3d(-140px,-100px,0) scale(2)");
+    s.motion.configure({ ...resized, revision: 1 }, resized, s.owner);
+    expect(s.mapStyle.mock.lastCall![0].transform).toBe("translate3d(10px,0px,0) scale(1)");
   });
   it("withdraws the floor reveal when dragging back inside the map", () => {
     const s = setup();

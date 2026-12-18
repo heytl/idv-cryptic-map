@@ -13,8 +13,9 @@ export function imageQuality(value) {
 // Derived media keeps source provenance; content-addressed names always match bytes.
 export async function prepareImage(bytes, sourcePath, quality, sharp) {
   const sourceSha256 = digest(bytes);
-  if (sourcePath !== `media/${sourceSha256}.webp`) throw Error('Original image hash mismatch: ' + sourcePath);
-  if (quality === null) return { bytes, record: { sourcePath, path: sourcePath, sourceSha256, sha256: sourceSha256, sourceBytes: bytes.length, bytes: bytes.length, reencoded: false } };
+  const extension = sourcePath.endsWith('.svg') ? 'svg' : 'webp';
+  if (sourcePath !== `media/${sourceSha256}.${extension}`) throw Error('Original image hash mismatch: ' + sourcePath);
+  if (quality === null || extension === 'svg') return { bytes, record: { sourcePath, path: sourcePath, sourceSha256, sha256: sourceSha256, sourceBytes: bytes.length, bytes: bytes.length, reencoded: false } };
   const before = await sharp(bytes).metadata();
   const encoded = await sharp(bytes).webp({ quality, effort: 6, smartSubsample: true }).toBuffer();
   const chosen = encoded.length < bytes.length ? encoded : bytes;

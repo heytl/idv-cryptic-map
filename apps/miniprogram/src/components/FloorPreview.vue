@@ -45,7 +45,8 @@ function warm() {
 }
 watch(() => [props.sources, props.ready, props.foreground], warm, { flush: "post" });
 
-async function open(sources: FloorSource[], current: number) {
+async function open() {
+  const { sources, current } = props;
   if (busy || disposed || !sources[current]) return;
   busy = true;
   idle.release();
@@ -63,7 +64,7 @@ async function open(sources: FloorSource[], current: number) {
   try {
     const urls = await preview.prepare(sources);
     stopLoading();
-    if (disposed) return;
+    if (disposed || sources !== props.sources || current !== props.current || !props.foreground) return;
     uni.previewImage({
       urls, current: urls[current],
       fail: () => { if (!disposed) uni.showToast({ title: "无法打开图片预览，请重试", icon: "none" }); },
