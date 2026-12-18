@@ -46,6 +46,7 @@ export function createFloorPreview(
 ) {
   const paths = new Map<string, string>();
   let disposed = false;
+  let pendingKey: string | undefined;
   let pending: Promise<string[]> | undefined;
   let foreground = false;
   let promote: (() => void) | undefined;
@@ -53,9 +54,12 @@ export function createFloorPreview(
   return {
     dispose() { disposed = true; paths.clear(); promote?.(); },
     prepare(sources: readonly FloorSource[], warm?: { current: number; waitForIdle: () => Promise<void> }): Promise<string[]> {
+      const key = JSON.stringify(sources.map(floorPreviewKey));
       if (pending) {
         if (!warm) { foreground = true; promote?.(); }
-        return pending;
+        if (pendingKey === key) return pending;
+        const next = () => this.prepare(sources, warm);
+        return pending.then(next, next);
       }
       foreground = !warm;
       const promoted = new Promise<void>(resolve => { promote = resolve; });
@@ -109,6 +113,7 @@ export function createFloorPreview(
           if (canvas) { canvas.width = 1; canvas.height = 1; }
         }
       };
+      pendingKey = key;
       pending = run().finally(() => { pending = undefined; promote = undefined; });
       return pending;
     },

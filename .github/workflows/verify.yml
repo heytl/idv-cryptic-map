@@ -1,6 +1,10 @@
 name: Shared verification
 on:
   workflow_call:
+    inputs:
+      publish-web-assets:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -28,6 +32,19 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Check deployment assets
+        if: inputs.publish-web-assets
+        run: test -s apps/web/dist/index.html && test -s apps/web/dist/admin/index.html && test -s apps/web/dist/sw.js
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.publish-web-assets
+        with:
+          name: web-assets-${{ github.sha }}
+          path: apps/web/dist/
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
       - name: Verify Node and SQLite service
         run: node deploy/build.mjs && node --test deploy/server.test.mjs
 
@@ -38,10 +55,13 @@ jobs:
           verification_pid=$!
           trap 'kill "$verification_pid"' EXIT
           for attempt in {1..30}; do
-            if curl --silent --fail http://127.0.0.1:8787/maps-v5.json > /dev/null; then break; fi
+            if curl --silent --fail http://127.0.0.1:8787/maps-v6.json > /dev/null; then break; fi
             sleep 1
           done
           node scripts/verify-entrances.mjs
+          node apps/web/scripts/verify-dynamic.mjs
+          node apps/web/scripts/verify-publication-lock.mjs
+          node scripts/verify-dynamic-performance.mjs
           pnpm verify:pwa:update
 
   containers:

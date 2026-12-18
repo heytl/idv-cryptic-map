@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch, onBeforeUnmount } from "vue";
-import { onLoad } from "@dcloudio/uni-app";
-import { availableModes, MODE_LABELS, ENTRANCE_LABELS, projectInfo, enabledEntranceTypes, isCatalogFilterV2,
-  catalogFilterValuesV2, catalogFilterLabelV2, entranceFilterValueV2, entranceFilterLabelV2, findEntranceV2,
-  type GameMode, type EntranceType, type CatalogFilterV2, type PublicMapConfigV5 } from "@idv-map/shared";
+import { computed, getCurrentInstance, nextTick, ref, shallowRef, watch, onBeforeUnmount } from "vue";
+import { onLoad, onReady, onResize } from "@dcloudio/uni-app";
+import { availableModes, MODE_LABELS, ENTRANCE_LABELS, projectInfo, enabledEntranceTypes, entranceFilterFor,
+  entranceFilterValueV2, entranceFilterLabelV2, findEntranceV2,
+  type GameMode, type EntranceType, type CatalogFilterV2, type PublicMapConfigV5 } from "@idv-map/shared/dynamic";
 import { content } from "../../services/content";
 import { catalogPreferences } from "../../services/catalog-preferences";
 import UiIcon from "../../components/UiIcon.vue";
@@ -24,15 +24,51 @@ let initialized = false;
 let disposed = false;
 try { compact.value = uni.getStorageSync("idv-catalog-compact") === "1"; } catch { /* Optional preference. */ }
 watch(compact, value => { try { uni.setStorageSync("idv-catalog-compact", value ? "1" : "0"); } catch { /* Session only. */ } });
+const guideMaps = computed(() => config.value?.gameMaps.filter(map => availableModes(map).length) ?? []);
 const mapName = computed(() => config.value?.gameMaps.find(map => map.id === gameMapId.value)?.name ?? "选择地图");
-const cards = computed(() => (config.value?.layouts ?? [])
+const catalogCards = computed(() => (config.value?.layouts ?? [])
   .filter(l => l.gameMapId === gameMapId.value && l.mode === mode.value)
   .flatMap(layout => {
     const entry = findEntranceV2(layout, entrance.value);
-    return entry && (!filter.value || entranceFilterValueV2(entry) === filter.value) ? [{ layout, entry }] : [];
+    return entry ? [{ layout, entry }] : [];
   })
   .sort((a, b) => a.layout.sort - b.layout.sort || a.layout.id - b.layout.id));
-const filters = computed(() => catalogFilterValuesV2(entrance.value).map(value => ({ value, label: catalogFilterLabelV2(entrance.value, value) })));
+const mapNames = computed(() => new Map(config.value?.gameMaps.map(map => [map.id, map.name])));
+const baseLayouts = computed(() => config.value?.layouts.filter(layout => layout.baseOnly) ?? []);
+const cards = computed(() => !filter.value ? catalogCards.value
+  : catalogCards.value.filter(({ entry }) => entranceFilterValueV2(entry) === filter.value));
+const entryDefinition = computed(() => entranceFilterFor(config.value?.gameMaps.find(m => m.id === gameMapId.value), mode.value, entrance.value));
+const filters = computed(() => [...(entryDefinition.value?.filterOptions ?? [])]
+  .filter(item => !item.archived && !item.deletedAt)
+  .sort((a, b) => a.sort - b.sort)
+  .map(item => ({ value: item.id, label: item.name })));
+const filterMeasurements = computed(() => [
+  { value: "", label: "全部", count: catalogCards.value.length },
+  ...filters.value.map(item => ({ ...item, count: catalogCards.value.filter(({ entry }) => entranceFilterValueV2(entry) === item.value).length })),
+]);
+const instance = getCurrentInstance();
+const filterMinWidth = ref(56);
+let measurementId = 0;
+function measureFilters() {
+  const current = ++measurementId;
+  nextTick(() => {
+    if (disposed) return;
+    const query = uni.createSelectorQuery().in(instance!.proxy);
+    query.select(".filter-options").boundingClientRect();
+    query.selectAll(".filter-measure-face").boundingClientRect();
+    query.exec(results => {
+      if (disposed || current !== measurementId) return;
+      const container = results[0] as { width: number } | null;
+      const faces = results[1] as { width: number }[] | null;
+      if (!container?.width || !faces?.length) return;
+      const width = Math.ceil(Math.max(56, ...faces.map(face => face.width))) + 1;
+      filterMinWidth.value = Math.min(width, container.width);
+    });
+  });
+}
+watch(filterMeasurements, measureFilters, { flush: "post" });
+onReady(measureFilters);
+onResize(measureFilters);
 const draftGameMap = computed(() => config.value?.gameMaps.find(m => m.id === draftMap.value));
 const modes = computed(() => availableModes(draftGameMap.value));
 const entrances = computed(() => enabledEntranceTypes(draftGameMap.value, draftMode.value));
@@ -45,6 +81,7 @@ async function load(refresh = false) {
     const data = await content.load(refresh);
     if (disposed) return;
     config.value = data;
+    if (filter.value && !filters.value.some(item => item.value === filter.value)) filter.value = "";
     if (!initialized) {
       const preferred = catalogPreferences.read(data.gameMaps);
       if (preferred) { gameMapId.value = preferred.gameMapId; mode.value = preferred.mode; entrance.value = preferred.entrance; }
@@ -65,10 +102,14 @@ function openConditions() {
   draftMap.value = gameMapId.value; draftMode.value = mode.value; conditionsOpen.value = true;
 }
 function applyConditions(next: EntranceType) {
+  const changed = draftMap.value !== gameMapId.value || draftMode.value !== mode.value || next !== entrance.value;
   gameMapId.value = draftMap.value; mode.value = draftMode.value; entrance.value = next;
-  filter.value = "";
+  if (changed) filter.value = "";
   conditionsOpen.value = false;
   catalogPreferences.remember({ gameMapId: gameMapId.value, mode: mode.value, entrance: entrance.value });
+}
+function openBaseLayout(gameMapId: string, layoutId: number) {
+  uni.navigateTo({ url: `/pages/strategy/index?gameMapId=${encodeURIComponent(gameMapId)}&layoutId=${layoutId}` });
 }
 function openLayout(id: number) {
   uni.navigateTo({ url: `/pages/strategy/index?gameMapId=${encodeURIComponent(gameMapId.value)}&layoutId=${id}&entrance=${entrance.value}` });
@@ -104,7 +145,7 @@ onBeforeUnmount(dispose);
       <view v-if="config" class="paper">
         <view class="paper-inner">
           <view class="catalog-toolbar">
-            <button class="condition-summary" aria-label="选择地图、模式和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
+            <button v-if="guideMaps.length" class="condition-summary" aria-label="选择地图、难度和入口" :aria-expanded="conditionsOpen" @tap="openConditions">
               <text>{{ mapName }} · {{ MODE_LABELS[mode] }} · {{ ENTRANCE_LABELS[entrance] }}</text><view class="chevron" />
             </button>
             <view class="density" :class="{ 'compact-active': compact }" role="group" aria-label="卡片密度切换">
@@ -113,11 +154,25 @@ onBeforeUnmount(dispose);
               <button :class="{ selected: compact }" hover-class="density-pressed" aria-label="紧凑卡片视图" :aria-pressed="compact" @tap="compact = true"><UiIcon name="compact" :tone="compact ? 'ink' : 'light'" :size="14" /></button>
             </view>
           </view>
-          <view class="filter-row" :class="{ passage: entrance === 'front' }">
-            <text class="filter-label">{{ entrance === 'front' ? '通道' : '方向' }}</text>
-            <view class="filter-options">
+          <view v-if="filters.length" class="filter-row" :class="{ passage: entrance === 'front' }">
+            <text class="filter-label">{{ entryDefinition?.filterLabel }}</text>
+            <view class="filter-options" :style="{ '--filter-min-width': `${filterMinWidth}px` }">
               <button :class="{ selected: !filter }" hover-class="filter-pressed" :aria-pressed="!filter" @tap="filter = ''"><view class="filter-face">全部<text v-if="!filter" class="count">({{ cards.length }})</text></view></button>
-              <button v-for="item in filters" :key="item.value" :class="{ selected: filter === item.value }" hover-class="filter-pressed" :aria-pressed="filter === item.value" @tap="filter = item.value"><view class="filter-face">{{ item.label }}<text v-if="filter === item.value" class="count">({{ cards.length }})</text></view></button>
+              <button v-for="item in filters" :key="item.value" :class="{ selected: filter === item.value }" hover-class="filter-pressed" :aria-pressed="filter === item.value" @tap="filter = filter === item.value ? '' : item.value"><view class="filter-face">{{ item.label }}<text v-if="filter === item.value" class="count">({{ cards.length }})</text></view></button>
+            </view>
+            <view class="filter-measure" aria-hidden="true">
+              <view v-for="item in filterMeasurements" :key="item.value" class="filter-face filter-measure-face">{{ item.label }}<text class="count">({{ item.count }})</text></view>
+            </view>
+          </view>
+          <view v-if="baseLayouts.length">
+            <text>布局底图</text>
+            <view class="cards" :class="{compact}">
+              <button v-for="layout in baseLayouts" :key="layout.id" class="card"
+                @tap="openBaseLayout(layout.gameMapId, layout.id)">
+                <view class="thumbnail"><image :src="layout.floorImages.full?.url" :webp="true" mode="aspectFit" :lazy-load="true" /></view>
+                <text class="card-title">{{ layout.displayName }}</text>
+                <text class="card-direction">{{ mapNames.get(layout.gameMapId) }} · {{ MODE_LABELS[layout.mode] }}</text>
+              </button>
             </view>
           </view>
           <view class="cards" :class="{ compact }">
@@ -127,7 +182,7 @@ onBeforeUnmount(dispose);
               <text v-if="!compact" class="card-direction">{{ item.entry.typeLabel }} · {{ entranceFilterLabelV2(item.entry) }}</text>
             </button>
           </view>
-          <view v-if="!cards.length" class="status">暂无符合条件的地图，请切换筛选条件</view>
+          <view v-if="!cards.length && !baseLayouts.length" class="status"><text>{{ filter ? "当前筛选下暂无符合条件的布局" : "当前入口下暂无已发布布局" }}</text><button v-if="filter" @tap="filter = ''">显示全部布局</button></view>
         </view>
       </view>
       <view class="catalog-footer">
@@ -144,11 +199,11 @@ onBeforeUnmount(dispose);
       <view class="sheet-heading"><view><text class="sheet-title">选择条件</text><text class="sheet-hint">点击入口后立即查看布局</text></view><button class="close" aria-label="关闭条件选择" @tap="conditionsOpen = false">×</button></view>
       <scroll-view :scroll-y="true" class="condition-fields" @touchmove.stop>
         <view class="condition-field"><text class="field-label">地图</text>
-          <text v-if="config.gameMaps.length === 1" class="single-map">{{ config.gameMaps[0]?.name }}</text>
-          <view v-else class="condition-options"><button v-for="map in config.gameMaps" :key="map.id" :class="{ selected: draftMap === map.id }" :aria-pressed="draftMap === map.id" @tap="draftMap = map.id">{{ map.name }}</button></view>
+          <text v-if="guideMaps.length === 1" class="single-map">{{ guideMaps[0]?.name }}</text>
+          <view v-else class="condition-options"><button v-for="map in guideMaps" :key="map.id" :class="{ selected: draftMap === map.id }" :aria-pressed="draftMap === map.id" @tap="draftMap = map.id">{{ map.name }}</button></view>
         </view>
-        <view class="condition-field"><text class="field-label">模式</text><text v-if="modes.length === 1" class="single-map">{{ MODE_LABELS[modes[0]!] }}</text><view v-else class="condition-options"><button v-for="item in modes" :key="item" :class="{ selected: draftMode === item }" :aria-pressed="draftMode === item" @tap="draftMode = item">{{ MODE_LABELS[item] }}<text v-if="draftMode === item" class="check">✓</text></button></view></view>
-        <view class="condition-field"><text class="field-label">入口</text><view class="condition-options"><button v-for="item in entrances" :key="item" @tap="applyConditions(item)">{{ ENTRANCE_LABELS[item] }}</button></view></view>
+        <view class="condition-field"><text class="field-label">难度</text><text v-if="modes.length === 1" class="single-map">{{ MODE_LABELS[modes[0]!] ?? modes[0] }}</text><view v-else class="condition-options"><button v-for="item in modes" :key="item" :class="{ selected: draftMode === item }" :aria-pressed="draftMode === item" @tap="draftMode = item">{{ MODE_LABELS[item] ?? item }}<text v-if="draftMode === item" class="check">✓</text></button></view></view>
+        <view class="condition-field"><text class="field-label">入口</text><view class="condition-options"><button v-for="item in entrances" :key="item" :class="{ selected: draftMap === gameMapId && draftMode === mode && entrance === item }" :aria-pressed="draftMap === gameMapId && draftMode === mode && entrance === item" @tap="applyConditions(item)">{{ ENTRANCE_LABELS[item] ?? item }}<text v-if="draftMap === gameMapId && draftMode === mode && entrance === item" class="check">✓</text></button></view></view>
       </scroll-view>
     </view>
   </view>
@@ -207,13 +262,13 @@ onBeforeUnmount(dispose);
 .density button.selected, .density button.density-pressed { opacity: 1; }
 .filter-row { display: flex; align-items: center; margin-bottom: 6px; }
 .filter-label { display: none; color: #695b46; font-size: 12px; margin-right: 6px; flex: none; }
-.filter-options { display: flex; flex: 1; min-width: 0; }
-.filter-options button { display: flex; align-items: center; justify-content: center; flex: 1 1 0%; height: 44px; min-width: 0; padding: 0; margin-right: 4px; border: 0; border-radius: 0; background: transparent; }
-.filter-options button:last-child { margin-right: 0; }
+.filter-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--filter-min-width), 1fr)); grid-gap: 6px; flex: 1; min-width: 0; }
+.filter-options button { display: flex; align-items: center; justify-content: center; min-height: 36px; min-width: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; }
+.filter-measure { position: fixed; top: 0; left: -10000px; display: flex; width: 10000px; visibility: hidden; pointer-events: none; }
+.filter-measure-face { flex: none; width: auto !important; }
 .filter-face { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 36px; padding: 6px 2px; border: 1px solid var(--gold-dark); border-radius: 2px; background: #14161a; color: var(--gold); font-size: 12px; line-height: 1; white-space: nowrap; box-shadow: 0 3px 6px rgba(0,0,0,.3); }
 .filter-options button.selected .filter-face { background: var(--gold-dark); border-color: var(--gold); color: var(--parchment-light); box-shadow: 0 4px 8px rgba(43,34,22,.35); }
 .filter-pressed .filter-face { transform: translateY(1px); box-shadow: 0 1px 3px rgba(0,0,0,.35); }
-.passage .filter-options button.selected { flex-grow: 1.35; }
 .count { font-size: 10px; margin-left: 3px; }
 @media (min-width: 769px) { .filter-label { display: block; } }
 .cards { display: flex; flex-wrap: wrap; justify-content: flex-start; }

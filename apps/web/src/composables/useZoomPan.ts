@@ -4,7 +4,7 @@
 // clampScale/clampPosition 边界钳制、fitScale 自适应铺满
 // ==========================================================================
 import { clampPosition as clampAxis, fitScale as computeFitScale, rotatedSize, rotationOffset, type QuarterTurn } from "@idv-map/shared";
-import { onBeforeUnmount, onMounted, reactive, type Ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, type Ref } from 'vue';
 import { createFloorSwipe } from './floorSwipe';
 
 // 缩放配置：最小/最大缩放均为相对“自适应铺满比例(fitScale)”的倍数
@@ -20,6 +20,7 @@ interface Refs {
   wrapper: Ref<HTMLElement | null>;
   img: Ref<HTMLImageElement | null>;
   size?: () => { width: number; height: number } | undefined;
+  interaction?: (active: boolean) => void;
   swipe?: {
     blocked: () => boolean;
     previous: () => boolean;
@@ -30,7 +31,7 @@ interface Refs {
   };
 }
 
-export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
+export function useZoomPan({ viewport, wrapper, img, size, swipe, interaction }: Refs) {
   const floorSwipe = createFloorSwipe();
   let suppressClick = false;
   function cancelGesture() {
@@ -38,6 +39,7 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
     touchActive = false;
     if (viewport.value) viewport.value.style.cursor = 'grab';
     swipe?.cancel();
+    interaction?.(false);
   }
   const state = reactive({
     scale: 1,
@@ -167,6 +169,19 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
     applyTransform();
   }
 
+  function syncViewportResize() {
+    const vp = viewport.value;
+    if (!vp || !vp.clientWidth || !vp.clientHeight) return;
+    if (Math.abs(state.scale - state.fitScale) <= state.fitScale * 0.03 && state.rotation === 0) {
+      reset(false);
+      return;
+    }
+    const { effW, effH } = getEffectiveMapSize();
+    state.fitScale = computeFitScale({ width: effW, height: effH }, { width: vp.clientWidth, height: vp.clientHeight });
+    state.scale = clampScale(state.scale);
+    applyTransform();
+  }
+
   // ---- 事件绑定 ----
   let isDragging = false;
   let touchActive = false;
@@ -211,6 +226,7 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
   function onMouseDown(e: MouseEvent) {
     if (e.button !== 0 || (e.target as Element)?.closest?.('button') || swipe?.blocked()) return;
     isDragging = true;
+    interaction?.(true);
     begin(e.clientX, e.clientY);
     startX = e.clientX - state.x;
     startY = e.clientY - state.y;
@@ -228,12 +244,14 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
       isDragging = false;
       if (!swipe?.blocked()) swipe?.end(floorSwipe.end(viewport.value!.clientWidth));
       if (viewport.value) viewport.value.style.cursor = 'grab';
+      interaction?.(false);
     }
   }
 
   function onTouchStart(e: TouchEvent) {
     if ((e.target as Element)?.closest?.('button') || swipe?.blocked() || !e.touches.length) return;
     touchActive = true;
+    interaction?.(true);
     if (e.touches.length === 1) {
       isDragging = true;
       begin(e.touches[0].clientX, e.touches[0].clientY);
@@ -286,6 +304,7 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
     } else {
       isDragging = false;
       touchActive = false;
+      interaction?.(false);
       swipe?.end(floorSwipe.end(viewport.value!.clientWidth));
     }
   }
@@ -336,5 +355,8 @@ export function useZoomPan({ viewport, wrapper, img, size, swipe }: Refs) {
     }
   });
 
-  return { state, reset, rotateMap, zoomByFactor };
+  const canZoomIn = computed(() => state.scale < state.fitScale * ZOOM_CONFIG.maxScaleRatio - 1e-4);
+  const canZoomOut = computed(() => state.scale > state.fitScale * ZOOM_CONFIG.minScaleRatio + 1e-4);
+
+  return { state, canZoomIn, canZoomOut, reset, syncViewportResize, rotateMap, zoomByFactor };
 }

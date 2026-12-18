@@ -1,9 +1,11 @@
 export interface Env {
   ASSETS: Fetcher;
   /** Phase 2.0 资源开通后绑定；未绑定时读路径自动回退静态快照 */
-  CONFIG?: KVNamespace;
+  CONFIG?: KVNamespace & {
+    compareAndSetCurrent?(value: string, expectedVersion: number): Promise<boolean>;
+  };
   /** 图片/原图/备份对象存储 */
-  MEDIA?: R2Bucket;
+  MEDIA?: R2Bucket & { exists?(key: string): Promise<boolean> };
   STATS?: D1Database;
   TELEMETRY_LIMITER?: {
     limit(input: { key: string }): Promise<{ success: boolean }>;

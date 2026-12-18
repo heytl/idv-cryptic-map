@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import {
   DEFAULT_FLOOR,
+  floorLabel,
   resolveFloorSource,
+  resolveViewportOrientation,
   ENTRANCE_LABELS,
   enabledEntranceTypes,
+  catalogFilterTitle,
   type EntranceType,
   type FloorType,
-  type GameMode,
-} from "@idv-map/shared";
-import { computed, onMounted, onUnmounted, ref, watchEffect } from "vue";
+  type ViewportOrientation,
+} from "@idv-map/shared/dynamic";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import FloorSwitchV2 from "../components/FloorSwitchV2.vue";
 import LegendBox from "../components/LegendBox.vue";
@@ -18,16 +21,29 @@ import {
   gameMaps,
   entranceFilterLabelV2,
   findEntranceV2,
-  findMapV2,
+  mapsV2Error,
+  mapsV2Loaded,
+  mapsV2Loading,
 } from "../data/maps-v2";
-import { navState } from "../navState";
+import { findOfficialLayout } from "../data/official-layout";
+import { currentLayout, initialEntrance, returnToCatalog } from "../layoutNavigation";
+import { retryMapsRoute } from "../v2Navigation";
+import { layoutRouteChoices, useRoutePreference } from "../routePreference";
+import { prefetchLayoutRoutes } from "../prefetchLayout";
 
 const referenceDialog = ref<HTMLDialogElement | null>(null);
+const referenceMounted = ref(false);
 const viewer = ref<InstanceType<typeof MapViewport> | null>(null);
 const floorMotion = ref<{ index: number; duration: number } | null>(null);
 // iPad Safari may size 100dvh beyond the currently visible area when its bars
 // are shown. Use the visual viewport so the map's fitted image stays visible.
 const viewportHeight = ref(0);
+const orientation = ref<ViewportOrientation>(resolveViewportOrientation(
+  window.innerWidth, window.visualViewport?.height ?? window.innerHeight,
+));
+function onViewportResize(width: number, height: number) {
+  orientation.value = resolveViewportOrientation(width, height, orientation.value);
+}
 function updateViewportHeight() {
   viewportHeight.value = window.visualViewport?.height ?? window.innerHeight;
 }
@@ -40,6 +56,11 @@ onUnmounted(() => {
   window.removeEventListener("resize", updateViewportHeight);
   window.visualViewport?.removeEventListener("resize", updateViewportHeight);
 });
+async function openReference() {
+  referenceMounted.value = true;
+  await nextTick();
+  referenceDialog.value?.showModal();
+}
 function closeReference(event: MouseEvent) {
   if (event.target !== referenceDialog.value) return;
   const box = referenceDialog.value!.getBoundingClientRect();
@@ -48,109 +69,130 @@ function closeReference(event: MouseEvent) {
 
 const route = useRoute();
 const router = useRouter();
-const mode = computed(() => route.params.mode as GameMode);
-const entranceType = computed(() => route.params.entrance as EntranceType);
-const map = computed(() =>
-  findMapV2(
-    Number(route.params.layoutId),
-    mode.value,
-    route.params.gameMapId as string,
-  ),
+const shortRoute = computed(() => route.name === "strategy-short");
+const officialLookup = computed(() =>
+  shortRoute.value
+    ? findOfficialLayout(route.params.officialSeason, route.params.officialDifficulty, route.params.officialNumber)
+    : undefined,
 );
-const entrance = computed(() =>
-  map.value ? findEntranceV2(map.value, entranceType.value) : undefined,
+const shortError = computed(() =>
+  officialLookup.value?.status === "conflict"
+    ? "官方序号存在冲突，暂不可访问"
+    : "该地图不存在或已撤下",
+);
+const map = computed(() => currentLayout(router));
+const mode = computed(() => map.value?.mode ?? "hard");
+const localEntranceType = ref<EntranceType>();
+const localFloor = ref<FloorType>(DEFAULT_FLOOR);
+const entranceType = computed<EntranceType>(() =>
+  localEntranceType.value ?? initialEntrance(router, map.value) ?? "",
+);
+watch(() => map.value?.id, () => {
+  localFloor.value = DEFAULT_FLOOR;
+  localEntranceType.value = undefined;
+  referenceMounted.value = false;
+});
+const entrance = computed(() => {
+  if (!map.value) return undefined;
+  return findEntranceV2(map.value, entranceType.value);
+});
+const currentGameMap = computed(() =>
+  gameMaps.find((m) => m.id === map.value?.gameMapId),
 );
 const enabledEntrances = computed(() => {
-  const enabled = enabledEntranceTypes(gameMaps.find(m => m.id === route.params.gameMapId), mode.value);
+  const enabled = enabledEntranceTypes(currentGameMap.value, mode.value);
   return (
     map.value?.entrances.filter((item) => enabled.includes(item.type)) ?? []
   );
 });
+const entranceFilterTitleText = computed(() =>
+  catalogFilterTitle(entranceType.value, currentGameMap.value, mode.value),
+);
+const entranceFilterText = computed(() =>
+  entrance.value ? entranceFilterLabelV2(entrance.value) : "",
+);
 const floors = computed(() =>
   map.value ? availableFloors(map.value) : [DEFAULT_FLOOR],
 );
+const floorLabels = computed(() => Object.fromEntries(floors.value.map(id => [id, floorLabel(map.value, id)])));
 const floor = computed<FloorType>(() => {
-  const requested = route.params.floor as FloorType | undefined;
-  return requested && floors.value.includes(requested)
-    ? requested
-    : DEFAULT_FLOOR;
+  return floors.value.includes(localFloor.value) ? localFloor.value : DEFAULT_FLOOR;
 });
-const source = computed(() => map.value ? resolveFloorSource(map.value, floor.value) : undefined);
+const routeChoices = computed(() => map.value ? layoutRouteChoices(map.value, floors.value) : []);
+const { showRoute, selected, subtitle: routeSubtitle, isHidden: isRouteHidden, selectRoute } = useRoutePreference(() => routeChoices.value);
+const floorSources = computed(() => {
+  const layout = map.value;
+  if (!layout) return [];
+  const routeId = showRoute.value ? selected.value?.routeId ?? null : null;
+  return floors.value.map(item => resolveFloorSource(layout, item, { orientation: orientation.value, routeId })!);
+});
+const floorIndex = computed(() => floors.value.indexOf(floor.value));
+const source = computed(() => floorSources.value[floorIndex.value]);
 const region = computed(() => source.value?.region);
 const imageUrl = computed(() => source.value?.url ?? "");
-const floorIndex = computed(() => floors.value.indexOf(floor.value));
-const floorSources = computed(() => map.value ? floors.value.map(item => resolveFloorSource(map.value!, item)!) : []);
-
-watchEffect(() => {
-  if (route.name === "map-v2" && (!map.value || !entrance.value))
-    router.replace("/maps");
-});
 
 function setFloor(next: FloorType) {
-  const base = `/maps/${route.params.gameMapId}/${mode.value}/${entranceType.value}/layout/${map.value!.id}`;
-  router.replace(next === DEFAULT_FLOOR ? base : `${base}/${next}`);
+  localFloor.value = next;
 }
 function selectFloor(next: FloorType) { void viewer.value?.requestFloor(floors.value.indexOf(next)); }
 function trackFloorMotion(index: number, duration: number) { floorMotion.value = { index, duration }; }
 
 function setEntrance(next: EntranceType) {
-  router.replace(
-    `/maps/${route.params.gameMapId}/${mode.value}/${next}/layout/${map.value!.id}${floor.value === DEFAULT_FLOOR ? "" : `/${floor.value}`}`,
-  );
+  if (shortRoute.value) {
+    localEntranceType.value = next;
+    return;
+  }
+  void router.replace({ path: "/", force: true, state: { idvEntrance: next } });
+}
+
+function warmRouteMenu() {
+  if (!showRoute.value) return;
+  prefetchLayoutRoutes(map.value, floor.value, orientation.value, routeChoices.value, selected.value?.routeId);
 }
 
 function goBack() {
-  if (navState.enteredFromCatalog) router.back();
-  else
-    router.push(
-      `/maps/${route.params.gameMapId}/${mode.value}/${entranceType.value}`,
-    );
+  returnToCatalog(router, map.value);
 }
 </script>
 
 <template>
-  <main v-if="map && entrance" id="strategy-v2-view" class="view-panel active" :style="viewportHeight ? { '--strategy-viewport-height': `${viewportHeight}px` } : undefined">
+  <main v-if="map && (entrance || map.baseOnly)" id="strategy-v2-view" class="view-panel active" :style="viewportHeight ? { '--strategy-viewport-height': `${viewportHeight}px` } : undefined">
     <div class="control-bar">
       <button class="btn-back" aria-label="返回手记目录" @click="goBack">‹ 返回</button>
       <div class="map-title-container">
         <h2 class="map-title">{{ map.displayName }}</h2>
-        <span class="map-direction-badge"
-          >{{ entrance.typeLabel }} ·
-          {{ entranceFilterLabelV2(entrance) }}</span
-        >
+        <span v-if="routeSubtitle" class="map-route-subtitle" :class="{ 'is-hidden': isRouteHidden }" aria-live="polite">{{ routeSubtitle }}</span>
       </div>
       <div class="floor-toggle-wrapper">
-        <FloorSwitchV2 :floor="floor" :floors="floors" :motion-index="floorMotion?.index" :duration="floorMotion?.duration" @change="selectFloor" />
+        <FloorSwitchV2 :labels="floorLabels" :floor="floor" :floors="floors" :motion-index="floorMotion?.index" :duration="floorMotion?.duration" @change="selectFloor" />
       </div>
-      <button class="reference-trigger" @click="referenceDialog?.showModal()">入口参考</button>
+      <button v-if="entrance" class="reference-trigger" @click="openReference">入口参考</button>
     </div>
 
     <div class="detail-container">
-      <dialog ref="referenceDialog" class="reference-dialog" aria-labelledby="reference-title" @click="closeReference">
+      <dialog v-if="entrance" ref="referenceDialog" class="reference-dialog" aria-labelledby="reference-title" @click="closeReference">
         <header class="reference-heading"><h2 id="reference-title">入口参考与备注</h2><button aria-label="关闭入口参考" @click="referenceDialog?.close()">×</button></header>
-        <div class="parchment-card tight">
+        <div v-if="referenceMounted" class="parchment-card tight">
           <div class="card-inner">
             <h3 class="sidebar-title">{{ entrance.typeLabel }}入口参考</h3>
-            <div class="entry-img-container">
+            <div class="entry-img-container" :class="{ 'is-svg': entrance.vector?.svgUrl }">
               <img
-                :src="entrance.imageUrl"
+                :src="entrance.vector?.svgUrl ?? entrance.imageUrl"
                 :alt="`${entrance.typeLabel}入口图`"
               />
               <div class="scan-line"></div>
             </div>
-            <div class="sidebar-info-box">
-              <div class="info-item">
-                <span class="label">{{
-                  entrance.type === "front" ? "通道类型:" : "入口方向:"
-                }}</span>
-                <span class="value">{{ entranceFilterLabelV2(entrance) }}</span>
+            <div v-if="entranceFilterText || map.remarks" class="sidebar-info-box">
+              <div v-if="entranceFilterText" class="info-item">
+                <span class="label">{{ entranceFilterTitleText }}:</span>
+                <span class="value">{{ entranceFilterText }}</span>
               </div>
-              <div class="info-item">
+              <div v-if="map.remarks" class="info-item">
                 <span class="label">特征备注:</span
                 ><span class="value handwriting">{{ map.remarks }}</span>
               </div>
             </div>
-            <div class="v2-entrance-switch">
+            <div v-if="enabledEntrances.length > 1" class="v2-entrance-switch">
               <button
                 v-for="item in enabledEntrances"
                 :key="item.id"
@@ -158,7 +200,7 @@ function goBack() {
                 :class="{ active: item.type === entranceType }"
                 @click="setEntrance(item.type)"
               >
-                {{ ENTRANCE_LABELS[item.type] }}
+                {{ item.typeLabel || ENTRANCE_LABELS[item.type] || item.type }}
               </button>
             </div>
             <LegendBox />
@@ -167,9 +209,59 @@ function goBack() {
       </dialog>
 
       <section class="map-main-panel">
-        <MapViewport :key="map.id" ref="viewer" :image-url="imageUrl" :region="region" :sources="floorSources" :floor-index="floorIndex" @change-floor="setFloor(floors[$event]!)" @floor-motion="trackFloorMotion" />
+        <MapViewport :key="map.id" ref="viewer" :source="source" :image-url="imageUrl" :region="region"
+          :sources="floorSources" :floor-index="floorIndex" :show-route="showRoute"
+          :route-choices="routeChoices" :selected-route="selected?.routeId" @select-route="selectRoute"
+          @open-route-menu="warmRouteMenu"
+          @viewport-resize="onViewportResize" @change-floor="setFloor(floors[$event]!)" @floor-motion="trackFloorMotion" />
       </section>
     </div>
+  </main>
+  <main v-else-if="shortRoute && mapsV2Loaded && !mapsV2Loading && !mapsV2Error" id="strategy-v2-view" class="view-panel active">
+    <section class="parchment-card strategy-load-state">
+      <div class="card-inner">
+        <div class="v2-empty">
+          <p class="v2-empty-text" role="status">{{ shortError }}</p>
+          <div class="strategy-load-actions">
+            <button
+              type="button"
+              class="tab-btn v2-empty-action"
+              @click="goBack"
+            >
+              返回选图
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <main v-else-if="mapsV2Error || mapsV2Loading" id="strategy-v2-view" class="view-panel active">
+    <section class="parchment-card strategy-load-state">
+      <div class="card-inner">
+        <div class="v2-empty">
+          <p class="v2-empty-text" role="status">
+            {{ mapsV2Loading ? "正在加载地图…" : mapsV2Error }}
+          </p>
+          <div class="strategy-load-actions">
+            <button
+              type="button"
+              class="tab-btn v2-empty-action"
+              :disabled="mapsV2Loading"
+              @click="retryMapsRoute(router)"
+            >
+              重新加载
+            </button>
+            <button
+              type="button"
+              class="tab-btn v2-empty-action"
+              @click="goBack"
+            >
+              返回选图
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 </template>
 
@@ -177,14 +269,20 @@ function goBack() {
 #strategy-v2-view { display: flex; flex-direction: column; height: var(--strategy-viewport-height, 100vh); min-height: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .control-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; flex: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .btn-back { width: auto; background: transparent; border: 0; box-shadow: none; padding: 6px 10px; }
-.map-title-container { min-width: 0; gap: 8px; }
-.map-title { font-size: 1.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.map-direction-badge { font-size: .75rem; white-space: nowrap; }
+.map-title-container { min-width: 0; flex-wrap: nowrap; gap: 0; }
+.map-title, .map-route-subtitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.map-title { flex: none; max-width: 100%; font-size: 1.1rem; }
+.map-title:not(:last-child) { max-width: 60%; }
+.map-route-subtitle { margin-left: 8px; font-size: .75rem; color: var(--detail-muted); }
+.map-route-subtitle.is-hidden { opacity: .72; }
 .control-bar button { min-height: 44px; }
 .floor-toggle-wrapper { margin: 0; }
 .reference-trigger { padding: 6px 10px; border: 0; box-shadow: none; background: transparent; }
 .detail-container { display: flex; flex: 1; min-height: 0; gap: 0; }
 .map-main-panel { flex: 1; min-width: 0; min-height: 0; }
+.strategy-load-state { margin: 24px auto; width: min(560px, calc(100% - 32px)); }
+.strategy-load-actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.strategy-load-actions .v2-empty-action:disabled { opacity: 0.6; cursor: wait; }
 .map-main-panel :deep(.map-viewport) { min-height: 0; border: 0; border-radius: 0; }
 .map-main-panel :deep(.vignette-overlay) { display: none; }
 .reference-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(360px, 100%); max-width: 100%; height: var(--strategy-viewport-height, 100vh); max-height: var(--strategy-viewport-height, 100vh); overflow: auto; border: 0; padding: 16px; }
@@ -223,7 +321,6 @@ function goBack() {
 }
 .map-title-container { justify-content: flex-start; padding-left: 16px; border-left: 1px solid var(--detail-line); }
 .map-title { color: #e1c795; font-weight: 500; letter-spacing: .06em; }
-.map-direction-badge { color: var(--detail-muted); background: transparent; border: 0; border-radius: 0; font-weight: 400; padding: 0; }
 .control-bar .btn-back,
 .control-bar .reference-trigger {
   color: var(--detail-brass); background: transparent; border: 0;
@@ -251,8 +348,13 @@ function goBack() {
   box-shadow: 0 2px 8px rgba(0,0,0,.2); transform: none;
   transition: color .18s ease, border-color .18s ease, background-color .18s ease;
 }
-.map-main-panel :deep(.tool-btn:hover),
-.map-main-panel :deep(.fullscreen-close-btn:hover) { color: #f0d8ab; border-color: #917345; background: #2a3740; transform: none; }
+.map-main-panel :deep(.route-btn.active) { background-color: var(--detail-brass); color: var(--detail-ink); }
+@media (hover: hover) and (pointer: fine) {
+  .map-main-panel :deep(.tool-btn:hover),
+  .map-main-panel :deep(.fullscreen-close-btn:hover) { color: #f0d8ab; border-color: #917345; background: #2a3740; transform: none; }
+  .map-main-panel :deep(.tool-btn.route-btn.active:hover) { background-color: #d4b57d; color: var(--detail-ink); }
+  .map-main-panel :deep(.tool-btn.route-btn.active:active) { background-color: #b08f56; }
+}
 .map-main-panel :deep(.tool-btn:active) { background: var(--detail-brass); color: var(--detail-ink); transform: none; }
 .reference-dialog { inset-inline-end: max(0px, calc((100vw - var(--strategy-max-width)) / 2)); border-left: 1px solid var(--detail-line); background: var(--detail-surface); color: var(--text-light); color-scheme: dark; }
 .reference-dialog .parchment-card { background: transparent; color: inherit; }
@@ -269,15 +371,14 @@ function goBack() {
 .reference-heading { color: #e1c795; border-bottom: 1px solid var(--detail-line); padding-bottom: 8px; }
 @media (max-width: 768px) {
   .control-bar { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .map-title-container { flex-wrap: wrap; gap: 0 6px; }
   .floor-toggle-wrapper { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
   .reference-trigger { grid-column: 3; grid-row: 1; }
   .btn-back { padding: 4px; }
   .reference-dialog { inset: auto 0 0; width: 100%; height: auto; max-height: 80dvh; border-radius: 12px 12px 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .control-bar { padding: 0 8px 5px; gap: 0 6px; }
-  .map-title-container { justify-content: center; padding-left: 0; border-left: 0; }
+  .map-title-container { justify-content: center; align-items: center; padding-left: 0; border-left: 0; }
   .map-title { font-size: .98rem; letter-spacing: .02em; }
-  .map-direction-badge { font-size: .7rem; }
+  .map-route-subtitle { margin-left: 6px; font-size: .7rem; }
   .control-bar .reference-trigger { padding: 4px 6px; }
   .floor-toggle-wrapper :deep(.floor-switch) { width: min(100%, 320px); background: transparent; border: 0; padding: 0; }
   .floor-toggle-wrapper :deep(.switch-btn) { min-width: 0; padding: 5px 10px; }

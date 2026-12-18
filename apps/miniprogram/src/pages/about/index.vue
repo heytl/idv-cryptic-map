@@ -87,7 +87,7 @@ function openChangelog() { uni.navigateTo({ url: "/pages/changelog/index" }); }
             <view v-else class="qr-placeholder"><UiIcon name="scan" :size="44" /><text>小程序码待补充</text></view>
             <view class="qr-corner top-left" /><view class="qr-corner top-right" /><view class="qr-corner bottom-left" /><view class="qr-corner bottom-right" />
           </view>
-          <text class="access-note">{{ projectInfo.miniProgram.accessNote }}</text>
+          <text class="access-note">可截图或保存下方小程序码，微信扫码即可直接分享或再次进入。</text>
         </view>
         <view class="feedback-section">
           <view class="feedback-heading"><UiIcon name="message" :size="18" /><text class="section-title" role="heading" aria-level="2">问题反馈</text></view>
@@ -104,9 +104,9 @@ function openChangelog() { uni.navigateTo({ url: "/pages/changelog/index" }); }
     </view>
 
     <view class="credits-section open-source-info">
-      <text class="credits-title" role="heading" aria-level="2">开源与反馈</text>
+      <text class="credits-title" role="heading" aria-level="2">开源说明</text>
       <view class="credits-description">
-        <text>本项目开源免费，欢迎 Star 与反馈。</text><button class="author-link" hover-class="link-pressed" @tap="copyExternalLink(projectInfo.repository, 'GitHub 开源')"><text>GitHub 开源</text><UiIcon name="arrow-up-right" :size="12" /></button>
+        <text>本项目开源免费，欢迎前往点亮 Star 或提交建议。</text><button class="author-link" hover-class="link-pressed" @tap="copyExternalLink(projectInfo.repository, 'GitHub 开源')"><text>GitHub 开源</text><UiIcon name="arrow-up-right" :size="12" /></button>
       </view>
     </view>
   </view>

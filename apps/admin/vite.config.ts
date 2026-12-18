@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig, loadEnv, type ProxyOptions } from "vite";
 import vue from "@vitejs/plugin-vue";
 
@@ -15,6 +16,40 @@ export default defineConfig(({ mode }) => {
       });
     },
   };
+  const loginProxy: ProxyOptions = {
+    ...proxy,
+    selfHandleResponse: true,
+    configure(server, options) {
+      proxy.configure?.(server, options);
+      server.on("proxyRes", (upstream, req, res) => {
+        const status = upstream.statusCode ?? 502;
+        const headers = { ...upstream.headers };
+        const policy = headers["content-security-policy"];
+        const nonce = typeof policy === "string" ? policy.match(/'nonce-([A-Za-z0-9+/=]+)'/)?.[1] : undefined;
+        // 由目标后端判断登录状态，本地仅替换正常的登录页模板。
+        if (req.method === "GET" && status === 200 && nonce && headers["content-type"]?.startsWith("text/html")) {
+          let template: string | undefined;
+          try {
+            template = readFileSync(new URL("../../deploy/login.html", import.meta.url), "utf8");
+          } catch {
+            // 本地模板暂不可读时，继续使用目标后端的登录页。
+          }
+          if (template) {
+            const html = template.replaceAll("__NONCE__", nonce).replace("__ERROR__", "").replace("__REMEMBER__", "");
+            delete headers["content-encoding"];
+            delete headers["transfer-encoding"];
+            delete headers.etag;
+            headers["content-length"] = String(Buffer.byteLength(html));
+            upstream.resume();
+            res.writeHead(status, headers).end(html);
+            return;
+          }
+        }
+        res.writeHead(status, headers);
+        upstream.pipe(res);
+      });
+    },
+  };
   return {
   base: "/admin/",
   plugins: [vue()],
@@ -27,7 +62,7 @@ export default defineConfig(({ mode }) => {
       "/api": proxy,
       "/r2": proxy,
       "/auth": proxy,
-      "^/admin/login(?:\\?.*)?$": proxy,
+      "^/admin/login(?:\\?.*)?$": loginProxy,
     },
   },
   };

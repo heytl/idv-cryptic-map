@@ -28,7 +28,7 @@ describe("native image dimensions", () => {
     expect(cache.get("two")).toBeDefined();
   });
   it("distinguishes a rejected domain from timeout or decoding failure", () => {
-    expect(imageErrorMessage("url not in domain list")).toContain("合法域名");
+    expect(imageErrorMessage("url not in domain list")).toContain("暂无法加载");
     expect(imageErrorMessage("download timeout")).toContain("超时");
     expect(imageErrorMessage("decode failed")).toContain("加载失败");
   });

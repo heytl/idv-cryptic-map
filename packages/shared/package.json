@@ -4,7 +4,14 @@
   "version": "2.0.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./dynamic": "./src/dynamic.ts",
+    "./svg-layout": "./src/svg-layout.ts",
+    "./media-paths": "./src/media-paths.mjs"
+  },
+  "imports": {
+    "#svg-layout-bounds": "./src/svg-layout-bounds.ts",
+    "#svg-layout-sanitizer": "./src/svg-layout-sanitizer.ts"
   },
   "scripts": {
     "test": "vitest run",

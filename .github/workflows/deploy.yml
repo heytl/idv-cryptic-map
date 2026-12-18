@@ -11,6 +11,8 @@ concurrency:
 jobs:
   verify:
     uses: ./.github/workflows/verify.yml
+    with:
+      publish-web-assets: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
   preview:
     needs: verify
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
@@ -26,7 +28,10 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter web build && pnpm --filter admin build
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-assets-${{ github.sha }}
+          path: apps/web/dist
       - name: Configure preview D1 binding
         env:
           V3_PREVIEW_D1_ID: ${{ vars.V3_PREVIEW_D1_ID }}

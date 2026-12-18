@@ -1,5 +1,7 @@
+import { layerFixture } from './layered-fixture.mjs';
+import { isSpaNavigation, retiredDocumentResponse } from './static-assets.mjs';
 import { test } from 'node:test';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -9,6 +11,39 @@ import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 
+test('SPA fallback only covers document navigation routes', () => {
+  assert.equal(isSpaNavigation('/S1/4/16', 'GET', 'text/html'), true);
+  assert.equal(isSpaNavigation('/maps/lady-of-doom/hard/side', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/about', 'HEAD', 'text/html'), true);
+  assert.equal(isSpaNavigation('/v1', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/not-a-known-page', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/maps-v6.json', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/r2/maps/full/a.webp', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/assets/app.js', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/api/admin/v4/maps', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/admin/', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/sw.js', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/favicon.ico', 'GET', 'text/html'), false);
+  assert.equal(isSpaNavigation('/S1/4/16', 'POST', 'text/html'), false);
+  assert.equal(isSpaNavigation('/S1/4/16', 'GET', 'application/json'), false);
+});
+
+test('retired documents discard the query and fragment without serving the SPA to other methods', async () => {
+  for (const path of ['/maps', '/maps/map/hard/front/layout/100/b2', '/layouts/map/hard/920010/b1', '/v1', '/nightmare/front/map/100/b1']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = retiredDocumentResponse(path, method, 'text/html,application/xhtml+xml');
+      assert.equal(response?.status, 302, path);
+      assert.equal(response.headers.get('Location'), '/#');
+      assert.equal(response.headers.get('Vary'), 'Accept');
+      assert.equal(await response.text(), '');
+    }
+    assert.equal(retiredDocumentResponse(path, 'POST', 'text/html'), null);
+    assert.equal(retiredDocumentResponse(path, 'GET', 'application/json'), null);
+  }
+  for (const path of ['/maps/unknown', '/r2/maps/full/a.webp', '/maps/full/a.webp', '/maps-v6.json', '/admin/', '/S1/4/999'])
+    assert.equal(retiredDocumentResponse(path, 'GET', 'text/html'), null);
+});
 test('server authentication, SQLite migrations, media, backups, conflicts and restart persistence', async () => {
   const data = mkdtempSync(join(tmpdir(), 'idv-docker-'));
   const base = 'http://localhost:18767';
@@ -35,7 +70,7 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
   };
   try {
     await start();
-    assert.equal((await fetch(base + '/api/admin/v3/maps')).status, 401);
+    assert.equal((await fetch(base + '/api/admin/v4/maps')).status, 401);
     assert.equal((await fetch(base + '/admin/', { redirect: 'manual' })).status, 303);
     assert.match(await (await fetch(base + '/admin/')).text(), /登录工作台/);
     const login = body => fetch(base + '/auth/login', { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -63,7 +98,7 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
     const RememberCookie = rememberedForm.headers.get('set-cookie').split(';')[0];
     assert.equal((await fetch(base + '/api/admin/stats', { headers: { Authorization: 'Basic '+Buffer.from('admin:'+key).toString('base64') } })).status, 401);
     assert.equal((await fetch(base + '/api/admin/stats', { headers: { Cookie } })).status, 200);
-    assert.equal((await fetch(base + '/api/admin/v3/maps', { method: 'PUT', headers: { Cookie, 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
+    assert.equal((await fetch(base + '/api/admin/v4/maps', { method: 'PUT', headers: { Cookie, 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
     assert.equal((await call('/healthz')).status, 200);
     const httpsLogin = await call('/auth/login', { method: 'POST', headers: { Host: 'maps.example', Origin: 'https://maps.example', 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
     assert.equal(httpsLogin.status, 200);
@@ -71,20 +106,20 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
     assert.match(httpsLogin.headers.get('set-cookie'), /Max-Age=28800/);
     assert.equal(httpsLogin.headers.get('set-cookie').includes(key), false);
     assert.equal((await call('/api/admin/stats')).status, 200);
-    const config = await (await call('/api/admin/v3/maps')).json();
-    const save = () => call('/api/admin/v3/maps', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, baseVersion: 0 }) });
+    const config = await (await call('/api/admin/v4/maps')).json();
+    const save = () => call('/api/admin/v4/maps', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, baseVersion: 0 }) });
     assert.equal((await save()).status, 200);
     assert.equal((await save()).status, 409);
-    assert.equal((await (await call('/api/admin/v3/backups')).json()).backups.length, 1);
+    assert.equal((await (await call('/api/admin/v4/backups')).json()).backups.length, 1);
     const form = new FormData(); form.set('kind', 'full'); form.set('file', new Blob(['RIFF0000WEBPtest'], { type: 'image/webp' }), 'test.webp');
-    const uploaded = await call('/api/admin/v3/images', { method: 'POST', body: form });
+    const uploaded = await call('/api/admin/v4/images', { method: 'POST', body: form });
     assert.equal(uploaded.status, 200);
     const { asset, url } = await uploaded.json();
     assert.equal(url, '/r2/' + asset.key);
     for (const domain of ['first.example', 'second.example']) {
       const headers = { Host: domain, Origin: `https://${domain}` };
       const form = new FormData(); form.set('kind', 'full'); form.set('file', new Blob(['RIFF0000WEBPtest']), 'test.webp');
-      const r = await call('/api/admin/v3/images', { method: 'POST', headers, body: form });
+      const r = await call('/api/admin/v4/images', { method: 'POST', headers, body: form });
       assert.equal(r.status, 200);
       assert.equal((await r.json()).url, '/r2/' + asset.key);
       assert.equal((await call('/telemetry/events', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{}' })).status, 400);
@@ -96,15 +131,35 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
       assert.match(modernResponse.headers.get('ETag'), /maps-v5-.*-relative/);
     }
     assert.equal((await fetch(base + '/r2/' + asset.key)).status, 200);
+    const svgForm = new FormData();
+    svgForm.set('kind', 'route');
+    svgForm.set('file', new Blob(['<svg viewBox="0 0 24 24"><path d="M0 0L24 24"/></svg>']), 'route.svg');
+    const svgUpload = await call('/api/admin/v4/images', { method: 'POST', body: svgForm });
+    assert.equal(svgUpload.status, 200);
+    const { url: svgUrl } = await svgUpload.json();
+    const publicSvg = async (method = 'GET') => {
+      const response = await fetch(base + svgUrl, { method });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+      assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(response.headers.get('access-control-allow-origin'), '*');
+      assert.match(response.headers.get('content-security-policy'), /script-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox$/);
+      return response.text();
+    };
+    const svgText = await publicSvg();
+    assert.match(svgText, /<path d="M0 0L24 24"\/>/);
+    assert.equal(await publicSvg('HEAD'), '');
     assert.equal((await fetch(base + '/r2/backups-v3/snapshot-v0.json')).status, 404);
-    assert.equal((await call('/api/admin/v3/maps', { method: 'PUT', headers: { Origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await call('/api/admin/v4/maps', { method: 'PUT', headers: { Origin: 'https://evil.example' } })).status, 403);
     await stop(); await start();
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie: RememberCookie } })).status, 200);
     assert.equal((await fetch(base + '/auth/logout', { method: 'POST', headers: { Cookie: RememberCookie, Origin: base } })).status, 200);
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie: RememberCookie } })).status, 401);
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie } })).status, 200);
-    assert.equal((await (await call('/api/admin/v3/maps')).json()).version, 1);
+    assert.equal((await (await call('/api/admin/v4/maps')).json()).version, 1);
     assert.equal((await fetch(base + '/r2/' + asset.key)).status, 200);
+    assert.equal(await publicSvg(), svgText);
     assert.equal((await call('/api/admin/stats/export')).status, 200);
     assert.equal((await fetch(base + '/auth/logout', { method: 'POST', headers: { Cookie, Origin: base } })).status, 200);
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie } })).status, 401);
@@ -128,7 +183,7 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
   } finally { if (child && child.exitCode === null) await stop(); rmSync(data, { recursive: true, force: true }); }
 });
 
-test('upgrade a populated V4 SQLite database without changing content until an explicit V5 save', async () => {
+test('upgrade a populated legacy SQLite database without changing content until an explicit V4 save', async (t) => {
   const data = mkdtempSync(join(tmpdir(), 'idv-upgrade-'));
   const base = 'http://localhost:18768';
   const key = randomBytes(32).toString('hex');
@@ -173,39 +228,198 @@ test('upgrade a populated V4 SQLite database without changing content until an e
     assert.equal(v5.dataVersion, legacy.version);
     assert.deepEqual(v5.layouts.map(l => l.id), v4.layouts.map(l => l.id));
     assert.ok(v5.layouts.length > 0);
-    const config = await get('/api/admin/v3/maps');
-    assert.equal(config.entranceRulesVersion, 2);
-    assert.deepEqual(config.layouts, legacy.layouts);
+    const config = await get('/api/admin/v4/maps');
+    assert.equal(config.schemaVersion, 4);
+    assert.deepEqual(config.layouts.map(l=>l.id), legacy.layouts.map(l=>l.id));
+    assert.ok(config.layouts.every(l=>l.modeLocked));
+    // 历史四列对象仍以真实字节为准，旧写入方更新同键后必须失效。
+    const legacyDb = new DatabaseSync(join(data, 'app.sqlite'));
+    try {
+      const mediaKey = 'maps/full/' + '0'.repeat(64) + '.webp';
+      const resource = base + '/r2/' + mediaKey;
+      const tag = value => '"' + createHash('sha256').update(value).digest('hex') + '"';
+      const digestRow = legacyDb.prepare('SELECT sha256 FROM object_digests WHERE key=?');
+      const replace = legacyDb.prepare('INSERT OR REPLACE INTO objects VALUES (?,?,?,?)');
+      replace.run(mediaKey, media, '{"cacheControl":"private, max-age=60"}', legacy.updatedAt);
+      for (const method of ['HEAD', 'GET']) {
+        const response = await fetch(resource, { method, headers: { 'If-None-Match': '"else", W/' + tag(media) } });
+        assert.equal(response.status, 304);
+        assert.equal(response.headers.get('etag'), tag(media));
+        assert.equal(response.headers.get('cache-control'), 'private, max-age=60');
+        assert.equal((await response.arrayBuffer()).byteLength, 0);
+      }
+      assert.equal(digestRow.get(mediaKey).sha256, tag(media).slice(1, -1));
+      const next = Buffer.concat([media, Buffer.from('changed')]);
+      legacyDb.prepare('UPDATE objects SET bytes=? WHERE key=?').run(next, mediaKey);
+      assert.equal(digestRow.get(mediaKey), undefined);
+      const changed = await fetch(resource, { headers: { 'If-None-Match': tag(media) } });
+      assert.equal(changed.status, 200);
+      assert.equal(changed.headers.get('etag'), tag(next));
+      assert.deepEqual(Buffer.from(await changed.arrayBuffer()), next);
+      replace.run(mediaKey, media, '{}', legacy.updatedAt);
+      assert.equal(digestRow.get(mediaKey), undefined);
+      assert.equal((await fetch(resource, { method: 'HEAD' })).headers.get('etag'), tag(media));
+      legacyDb.prepare('DELETE FROM objects WHERE key=?').run(mediaKey);
+      assert.equal(digestRow.get(mediaKey), undefined);
+      assert.equal((await fetch(resource, { headers: { 'If-None-Match': '*' } })).status, 404);
+    } finally { legacyDb.close(); }
     const disk = new DatabaseSync(join(data, 'app.sqlite'), { readOnly: true });
     try {
       assert.equal(disk.prepare('SELECT value FROM kv WHERE key=?').get('config:v3:current').value, baseline);
       assert.equal(disk.prepare('SELECT count(*) AS n FROM migrations').get().n, 2);
     } finally { disk.close(); }
-    const stale = await fetch(base + '/api/admin/v3/maps', { method: 'PUT', headers, body: JSON.stringify({ config: legacy, baseVersion: legacy.version }) });
+    const stale = await fetch(base + '/api/admin/v4/maps', { method: 'PUT', headers, body: JSON.stringify({ config: legacy, baseVersion: legacy.version }) });
     assert.equal(stale.status, 409);
     assert.equal((await stale.json()).error, 'admin_upgrade_required');
-    assert.equal((await get('/api/admin/v3/maps')).version, legacy.version);
-    config.gameMaps[0].modeVisibility.hard = false;
-    const saved = await fetch(base + '/api/admin/v3/maps', { method: 'PUT', headers, body: JSON.stringify({ config, baseVersion: legacy.version }) });
+    assert.equal((await get('/api/admin/v4/maps')).version, legacy.version);
+    config.gameMaps[0].difficulties.find(d=>d.difficultyId==='hard').visible = false;
+    const saved = await fetch(base + '/api/admin/v4/maps', { method: 'PUT', headers, body: JSON.stringify({ config, baseVersion: legacy.version }) });
     assert.equal(saved.status, 200, await saved.text());
     await stop();
     await start();
-    const persisted = await get('/api/admin/v3/maps');
+    const persisted = await get('/api/admin/v4/maps');
     assert.equal(persisted.version, legacy.version + 1);
-    assert.equal(persisted.gameMaps[0].modeVisibility.hard, false);
-    assert.deepEqual(persisted.layouts, legacy.layouts);
+    assert.equal(persisted.gameMaps[0].difficulties.find(d=>d.difficultyId==='hard').visible, false);
+    assert.deepEqual(persisted.layouts, config.layouts);
     for (const endpoint of ['/maps-v4.json', '/maps-v5.json']) {
       const visible = await get(endpoint);
       assert.ok(visible.layouts.length > 0);
       assert.ok(visible.layouts.every(l => l.mode !== 'hard'));
     }
-    assert.ok((await get('/api/admin/v3/backups')).backups.some(b => b.key === `backups-v3/snapshot-v${legacy.version}.json`));
+    assert.ok((await get('/api/admin/v4/backups')).backups.some(b => b.key === `backups-v4/snapshot-v${legacy.version}.json`));
     assert.equal((await fetch(base + '/r2/' + [...keys][0])).status, 200);
     const diskAfter = new DatabaseSync(join(data, 'app.sqlite'), { readOnly: true });
     try { assert.equal(diskAfter.prepare('SELECT count(*) AS n FROM visits WHERE event_id=?').get('upgrade-baseline').n, 1); }
     finally { diskAfter.close(); }
+    await testLayeredWrites(t, { base, headers, get, config: persisted, data, key, media });
   } finally {
     if (child && child.exitCode === null) await stop();
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+async function testLayeredWrites(t, { base, headers, get, config, data, key, media }) {
+  const call = async (path, body, origin = base) => {
+    const started = performance.now();
+    const response = await fetch(origin + '/api/admin/v4/' + path, {
+      method: path === 'maps' ? 'PUT' : 'POST', headers, body: JSON.stringify(body),
+    });
+    const json = await response.json();
+    return { status: response.status, json, ms: performance.now() - started };
+  };
+  const save = (config, origin) => call('maps', { config, baseVersion: config.version }, origin);
+  const success = result => {
+    assert.equal(result.status, 200, JSON.stringify(result.json.error ?? null) + ' ' + (result.json.detail ?? ''));
+    return result.json;
+  };
+  const failure = (result, status, error) => {
+    assert.equal(result.status, status, JSON.stringify(result.json).slice(0, 300));
+    assert.equal(result.json.error, error);
+  };
+  assert.deepEqual(await get('/api/admin/v4/capabilities'), { layeredSourceWrites: true });
+  assert.equal((await fetch(base + '/api/admin/v4/capabilities')).status, 401);
+  const upload = async (kind, content, fileName) => {
+    const form = new FormData();
+    form.set('kind', kind);
+    form.set('file', new Blob([content]), fileName);
+    const response = await fetch(base + '/api/admin/v4/images', {
+      method: 'POST', headers: { Authorization: headers.Authorization }, body: form,
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).asset.key.split('/').pop().split('.')[0];
+  };
+  const svg = '<svg viewBox="0 0 10 10"><path d="M0 0L10 10"/></svg>';
+  const svgHash = await upload('full', svg, 'full.svg');
+  const rasterHash = await upload('full', media, 'full.webp');
+  await upload('floor', svg, 'floor.svg');
+  await upload('floor', media, 'floor.webp');
+  const layered = structuredClone(config);
+  await layerFixture(layered.layouts[0], svgHash, rasterHash);
+  const source = structuredClone(layered.layouts[0].layeredSource);
+  delete layered.layouts[0].layeredSource;
+  let state = success(await save(layered));
+  const oldExport = await get('/api/admin/v4/export');
+  oldExport.assets.forEach(a => { a.sha256 = a.key.endsWith('.svg') ? svgHash : rasterHash; });
+  const times = async (state, n) => {
+    const ms = [];
+    for (let i = 0; i < n; i++) {
+      state.layouts[0].remarks = '编辑 ' + i;
+      const result = await save(state);
+      state = success(result);
+      ms.push(result.ms);
+    }
+    ms.sort((a,b) => a - b);
+    return { state, p50: ms[Math.ceil(n * .5) - 1], p95: ms[Math.ceil(n * .95) - 1] };
+  };
+  const old = await times(state, 30);
+  state = old.state;
+  const before = structuredClone(state);
+  state.layouts[0].layeredSource = source;
+  const enabled = await save(state);
+  state = success(enabled);
+  const modern = await times(state, 30);
+  state = modern.state;
+  t.diagnostic(JSON.stringify({ equivalentMediaKeys: oldExport.assets.length, samplesPerGroup: 30,
+    oldP50: old.p50, oldP95: old.p95, layeredP50: modern.p50, layeredP95: modern.p95, enableMs: enabled.ms }));
+  const dropped = structuredClone(state);
+  delete dropped.layouts[0].layeredSource;
+  failure(await save(dropped), 409, 'layered_source_required');
+  failure(await call('import', { manifest: oldExport, baseVersion: state.version }), 409, 'layered_source_required');
+  const stale = structuredClone(state);
+  stale.layouts[0].layeredSource.origin.revision = 'r2';
+  const invalid = await save(stale);
+  failure(invalid, 409, 'layered_source_stale');
+  assert.match(invalid.json.detail, /horizontal.*重新拼版.*vertical.*人工复核/);
+  assert.deepEqual(await get('/api/admin/v4/maps'), state);
+
+  const peer = spawn(process.execPath, ['deploy/server.mjs'], { env: { ...process.env, PORT: '18769', DATA_DIR: data, ADMIN_KEY: key }, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await Promise.race([once(peer.stdout, 'data'), once(peer, 'exit').then(() => { throw Error('并发服务启动失败'); })]);
+    const edits = ['第一个编辑', '第二个编辑'].map((remark, i) => {
+      const next = structuredClone(state);
+      next.layouts[0].remarks = remark;
+      return save(next, i ? 'http://localhost:18769' : base);
+    });
+    const results = await Promise.all(edits);
+    assert.deepEqual(results.map(r => r.status).sort(), [200,409]);
+    failure(results.find(r => r.status === 409), 409, 'version_conflict');
+    state = success(results.find(r => r.status === 200));
+    assert.deepEqual(await get('/api/admin/v4/maps'), state);
+  } finally {
+    if (peer.exitCode === null) { peer.kill(); await once(peer, 'exit'); }
+  }
+  const restore = (snapshot, version) => call('restore', {
+    key: 'backups-v4/snapshot-v' + snapshot + '.json', baseVersion: version,
+  });
+  failure(await restore(before.version, state.version - 1), 409, 'version_conflict');
+  // 仅在隔离测试库模拟已留存对象和快照受损，检查失败不会提前切换版本。
+  const disk = new DatabaseSync(join(data, 'app.sqlite'));
+  try {
+    const key = state.layouts[0].presentation.full.horizontal.rasterKey;
+    const oldMedia = disk.prepare('SELECT bytes FROM objects WHERE key=?').get(key).bytes;
+    const replace = disk.prepare('UPDATE objects SET bytes=? WHERE key=?');
+    replace.run(Buffer.from('corrupted'), key);
+    failure(await restore(before.version, state.version), 400, 'asset_checksum_mismatch');
+    replace.run(oldMedia, key);
+    const snapKey = 'backups-v4/snapshot-v' + before.version + '.json';
+    const snap = disk.prepare('SELECT bytes FROM objects WHERE key=?').get(snapKey).bytes;
+    replace.run(Buffer.from(JSON.stringify({ ...before, version: before.version + 1 })), snapKey);
+    failure(await restore(before.version, state.version), 400, 'invalid_backup_version');
+    replace.run(snap, snapKey);
+    const currentKey = 'backups-v4/snapshot-v' + state.version + '.json';
+    disk.prepare('INSERT INTO objects VALUES (?,?,?,?)').run(currentKey, snap, '{}', state.updatedAt);
+    failure(await restore(before.version, state.version), 409, 'backup_conflict');
+    disk.prepare('DELETE FROM objects WHERE key=?').run(currentKey);
+    assert.deepEqual(await get('/api/admin/v4/maps'), state);
+  } finally { disk.close(); }
+  const oldState = success(await restore(before.version, state.version));
+  assert.deepEqual(oldState.layouts, before.layouts);
+  const replay = success(await restore(state.version, oldState.version));
+  assert.deepEqual(replay.layouts, state.layouts);
+  const latest = await get('/api/admin/v4/export');
+  latest.assets.forEach(a => { a.sha256 = a.key.endsWith('.svg') ? svgHash : rasterHash; });
+  latest.config.layouts[0].remarks = '导入的编辑';
+  const imported = success(await call('import', { manifest: latest, baseVersion: replay.version }));
+  assert.deepEqual(imported.layouts[0].layeredSource, source);
+  failure(await call('import', { manifest: latest, baseVersion: replay.version }), 409, 'version_conflict');
+}

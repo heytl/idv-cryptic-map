@@ -25,11 +25,17 @@ const imageStyle = computed(() => ({
 function loaded(id: number, url: string, width: number, height: number) {
   if (id === requestId.value && url === props.source.url) dimensions.value = imageCache.remember(url, width, height);
 }
+function probeFailed(id: number, url: string) {
+  if (id === requestId.value && url === props.source.url) failed.value = true;
+}
+function onImageError(event: Event) {
+  if ((event.currentTarget as HTMLElement | null)?.dataset?.url === props.source.url) failed.value = true;
+}
 </script>
 <template>
   <view class="still" aria-hidden="true">
-    <ImageProbe v-if="!imageSize && !failed" :key="requestId" :url="source.url" :request-id="requestId" @loaded="loaded" @failed="failed = true" />
-    <view v-if="imageSize && !failed" class="still-clip" :style="clipStyle"><image :src="source.url" :webp="true" :style="imageStyle" mode="scaleToFill" @error="failed = true" /></view>
+    <ImageProbe v-if="!imageSize && !failed" :key="requestId" :url="source.url" :request-id="requestId" @loaded="loaded" @failed="probeFailed" />
+    <view v-if="imageSize && !failed" class="still-clip" :style="clipStyle"><image :key="source.url" :src="source.url" :webp="true" :style="imageStyle" mode="scaleToFill" @error="onImageError" :data-url="source.url" /></view>
     <text v-if="failed" class="still-message">切换后重试加载</text>
   </view>
 </template>

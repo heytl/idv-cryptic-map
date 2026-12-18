@@ -132,4 +132,35 @@ describe('map touch and floor swipe integration', () => {
     event(windowTarget, 'mousemove', point(100)); event(windowTarget, 'mouseup', {});
     expect(event(viewport, 'click', {}).defaultPrevented).toBe(true);
   });
+  it('reports zoom limit flags at min and max bounds and restores them on reset', () => {
+    const { zoom } = setup();
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(true);
+    zoom.zoomByFactor(10);
+    expect(zoom.canZoomIn.value).toBe(false);
+    expect(zoom.canZoomOut.value).toBe(true);
+    zoom.zoomByFactor(0.1);
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(false);
+    zoom.reset(true);
+    expect(zoom.canZoomIn.value).toBe(true);
+    expect(zoom.canZoomOut.value).toBe(true);
+  });
+  it('refits and recenters an untouched map on resize', () => {
+    const { zoom, viewport } = setup();
+    viewport.clientWidth = 600;
+    viewport.clientHeight = 750;
+    zoom.syncViewportResize();
+    expect(zoom.state).toMatchObject({ scale: 0.5, fitScale: 0.5, x: 75, y: 0, rotation: 0 });
+  });
+  it('preserves zoom and rotation when resizing within the new bounds', () => {
+    const { zoom, viewport } = setup();
+    zoom.zoomByFactor(2);
+    zoom.rotateMap();
+    const { scale, x, y, fitScale } = zoom.state;
+    viewport.clientWidth = 390;
+    zoom.syncViewportResize();
+    expect(zoom.state).toMatchObject({ scale, x, y, rotation: 90 });
+    expect(zoom.state.fitScale).toBeGreaterThan(fitScale);
+  });
 });

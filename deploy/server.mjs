@@ -26,26 +26,94 @@ function statement(sql, args = []) {
     execute: () => ({ results: db.prepare(sql).all(...args) }),
   };
 }
-function object(key) {
-  const row = db.prepare('SELECT * FROM objects WHERE key=?').get(key);
+// 独立缓存兼容旧库和四列写入方，覆盖同键对象时在原写事务内失效。
+db.exec(`
+  CREATE TABLE IF NOT EXISTS object_digests (key TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
+  CREATE TRIGGER IF NOT EXISTS invalidate_digest_insert AFTER INSERT ON objects BEGIN
+    DELETE FROM object_digests WHERE key=NEW.key;
+  END;
+  CREATE TRIGGER IF NOT EXISTS invalidate_digest_update AFTER UPDATE OF key,bytes ON objects BEGIN
+    DELETE FROM object_digests WHERE key IN (OLD.key, NEW.key);
+  END;
+  CREATE TRIGGER IF NOT EXISTS invalidate_digest_delete AFTER DELETE ON objects BEGIN
+    DELETE FROM object_digests WHERE key=OLD.key;
+  END;
+`);
+const objectQuery = 'FROM objects LEFT JOIN object_digests USING (key) WHERE key=?';
+const readMeta = db.prepare(`SELECT metadata, uploaded, length(bytes) AS size, sha256 ${objectQuery}`);
+// 尚无摘要时延后读取正文，在补算事务内只取一次 BLOB。
+const readObject = db.prepare(`SELECT CASE WHEN sha256 IS NOT NULL THEN bytes END AS bytes, metadata, uploaded, length(bytes) AS size, sha256 ${objectQuery}`);
+const readLegacyObject = db.prepare(`SELECT bytes, metadata, uploaded, length(bytes) AS size, sha256 ${objectQuery}`);
+const hasObject = db.prepare('SELECT 1 FROM objects WHERE key=?');
+const saveDigest = db.prepare('INSERT OR REPLACE INTO object_digests (key,sha256) VALUES (?,?)');
+const putObject = db.prepare('INSERT OR REPLACE INTO objects (key,bytes,metadata,uploaded) VALUES (?,?,?,?)');
+
+function object(key, includeBody) {
+  let row = (includeBody ? readObject : readMeta).get(key);
   if (!row) return null;
-  const bytes = new Uint8Array(row.bytes);
-  return { key, body: bytes, size: bytes.length, uploaded: new Date(row.uploaded), httpMetadata: JSON.parse(row.metadata), httpEtag: `"${createHash('sha256').update(bytes).digest('hex')}"`, arrayBuffer: async () => bytes.buffer, json: async () => JSON.parse(new TextDecoder().decode(bytes)) };
+  if (!row.sha256) {
+    // 仅为历史对象补算，持有写锁时复核当前版本，防止摘要与替换后的内容错配。
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      row = readLegacyObject.get(key);
+      if (row && !row.sha256) {
+        row.sha256 = createHash('sha256').update(row.bytes).digest('hex');
+        saveDigest.run(key, row.sha256);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    if (!row) return null;
+  }
+  const info = {
+    key, size: row.size, uploaded: new Date(row.uploaded),
+    httpMetadata: JSON.parse(row.metadata), httpEtag: '"' + row.sha256 + '"',
+  };
+  if (!includeBody) return info;
+  return {
+    ...info, body: row.bytes,
+    arrayBuffer: async () => row.bytes.byteOffset === 0 && row.bytes.byteLength === row.bytes.buffer.byteLength
+      ? row.bytes.buffer
+      : row.bytes.buffer.slice(row.bytes.byteOffset, row.bytes.byteOffset + row.bytes.byteLength),
+    json: async () => JSON.parse(new TextDecoder().decode(row.bytes)),
+  };
 }
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml; charset=utf-8', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+// 单条 SQLite 写语句在同一事务中比较当前有效版本并写入，沿用旧库读取优先级。
+const switchConfig = db.prepare(`
+  INSERT INTO kv (key,value)
+  SELECT 'config:v4:current', ? WHERE ? = COALESCE((
+    SELECT json_extract(value,'$.version') FROM kv
+    WHERE key IN ('config:v4:current','config:v3:current','config:v2:current')
+    ORDER BY key DESC LIMIT 1
+  ),0)
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value
+`);
 const env = {
   DEV_DISABLE_AUTH: '1', // Only reached after the server's own Basic authentication gate.
   RELATIVE_MEDIA_URLS: '1',
   TELEMETRY_WECHAT_APP_ID: process.env.TELEMETRY_WECHAT_APP_ID,
   CONFIG: {
     get: async (key, type) => { const value = db.prepare('SELECT value FROM kv WHERE key=?').get(key)?.value ?? null; return value && type === 'json' ? JSON.parse(value) : value; },
+    compareAndSetCurrent: async (value, expected) => switchConfig.run(value, expected).changes === 1,
     put: async (key, value) => { db.prepare('INSERT OR REPLACE INTO kv VALUES (?,?)').run(key, value); },
   },
   MEDIA: {
-    get: async key => object(key), head: async key => object(key),
+    exists: async key => !!hasObject.get(key),
+    get: async key => object(key, true), head: async key => object(key, false),
     put: async (key, value, options = {}) => {
       const bytes = typeof value === 'string' ? Buffer.from(value) : new Uint8Array(value);
-      db.prepare('INSERT OR REPLACE INTO objects VALUES (?,?,?,?)').run(key, bytes, JSON.stringify(options.httpMetadata || {}), new Date().toISOString());
+      const metadata = JSON.stringify(options.httpMetadata || {});
+      const uploaded = new Date().toISOString();
+      if (!options.sha256) {
+        putObject.run(key, bytes, metadata, uploaded);
+        return;
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        putObject.run(key, bytes, metadata, uploaded);
+        saveDigest.run(key, options.sha256);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
     },
     list: async ({ prefix = '', cursor = '' }) => {
       const rows = db.prepare('SELECT key,uploaded FROM objects WHERE substr(key,1,?)=? AND key>? ORDER BY key LIMIT 1001').all(prefix.length, prefix, cursor);
@@ -68,7 +136,8 @@ const env = {
   ASSETS: { fetch: async request => {
     const path = decodeURIComponent(new URL(request.url).pathname);
     const root = resolve('apps/web/dist');
-    let file = resolve(root, `.${path === '/' ? '/index.html' : path === '/admin/' ? '/admin/index.html' : path}`);
+    const asset = path === '/' ? '/index.html' : path === '/404' ? '/404.html' : path === '/admin/' ? '/admin/index.html' : path;
+    const file = resolve(root, `.${asset}`);
     if (!file.startsWith(root + sep)) return new Response(null, { status: 404 });
     try {
       if (!statSync(file).isFile()) return new Response(null, { status: 404 });
@@ -106,7 +175,13 @@ const server = createServer((req, res) => {
     headers.set('CF-Connecting-IP', req.socket.remoteAddress || 'unknown');
     const request = new Request(url, { method: req.method, headers, ...(!['GET', 'HEAD'].includes(req.method) ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
     const response = await worker.fetch(request, { ...env, TELEMETRY_ORIGIN: origin });
-    res.writeHead(response.status, { ...Object.fromEntries(response.headers), 'X-Content-Type-Options': 'nosniff', ...(admin ? { 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' } : {}) });
+    const responseHeaders = new Headers(response.headers);
+    responseHeaders.set('X-Content-Type-Options', 'nosniff');
+    if (admin) {
+      responseHeaders.set('Cache-Control', 'no-store');
+      responseHeaders.set('X-Frame-Options', 'DENY');
+    }
+    res.writeHead(response.status, Object.fromEntries(responseHeaders));
     if (req.method === 'HEAD' || !response.body) res.end(); else res.end(Buffer.from(await response.arrayBuffer()));
   };
   queue = queue.then(run).catch(error => { console.error('request_failed', error); if (!res.headersSent) res.writeHead(500); res.end(); });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
-import { NModal, useMessage } from 'naive-ui';
+import { NButton, NModal, useMessage } from 'naive-ui';
 import { crop, loadImage } from '../imageTools';
 import RegionEditor, { type RegionResult } from './RegionEditor.vue';
 const props = defineProps<{ currentSrc?: string | Blob; fullSrc?: string | Blob; initialFull?: boolean; label: string; lockSquare?: boolean; busy?: boolean }>();
@@ -27,11 +27,14 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <n-modal v-if="!selected" :show="true" preset="card" title="选择裁剪来源" style="width: min(420px, 94vw)" @close="emit('cancel')" @update:show="v => !v && emit('cancel')">
-    <div class="crop-source-picker"><button @click="selected = 'current'">当前图片</button><button @click="selected = 'full'">从全图裁剪</button></div>
+  <n-modal v-if="!selected" :show="true" preset="card" title="选择裁剪来源" style="width: min(420px, 94vw)" @update:show="v => !v && emit('cancel')">
+    <div class="crop-source-picker">
+      <n-button type="primary" @click="selected = 'current'">当前图片</n-button>
+      <n-button @click="selected = 'full'">从全图裁剪</n-button>
+    </div>
   </n-modal>
   <RegionEditor v-else-if="source" :source="source" :title="`裁剪 · ${label}`" :items="[{ id: 'single', label }]" :square="lockSquare" :allow-square="!!lockSquare" :busy="busy || exporting" @done="done" @cancel="emit('cancel')" />
 </template>
 <style scoped>
-.crop-source-picker { display: flex; gap: 12px; } button { min-height: 44px; padding: 10px 18px; color: inherit; background: #233750; border: 1px solid #6a809b; border-radius: 8px; cursor: pointer; }
+.crop-source-picker { display: flex; flex-wrap: wrap; gap: 12px; }
 </style>

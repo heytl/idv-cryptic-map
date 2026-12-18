@@ -36,6 +36,17 @@ describe("native floor preview", () => {
     expect(await s.service.prepare(sources)).toEqual(urls);
     expect(s.exportCanvas).toHaveBeenCalledTimes(2);
   });
+  it("快切路线时按所选位图返回预览，只裁切一次共用历史楼层", async () => {
+    const s = setup();
+    const waiting = () => new Promise<void>(() => {});
+    const warm = s.service.prepare([full, first], { current: 1, waitForIdle: waiting });
+    const hidden = s.service.prepare([{ url: "/bare.svg" }, first]);
+    const alternate = s.service.prepare([{ url: "/alternate.webp" }, first]);
+    expect(await warm).toEqual([full.url, "wxfile://crop-1.png"]);
+    expect(await hidden).toEqual(["/bare.svg", "wxfile://crop-1.png"]);
+    expect(await alternate).toEqual(["/alternate.webp", "wxfile://crop-1.png"]);
+    expect(s.exportCanvas).toHaveBeenCalledTimes(1);
+  });
   it("opens independent images without allocating a canvas", async () => {
     const s = setup();
     expect(await s.service.prepare([full])).toEqual([full.url]);
