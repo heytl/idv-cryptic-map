@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import sharp from "sharp";
 import { expect, it, vi } from "vitest";
@@ -8,6 +9,10 @@ import { deriveRouteViews, exportLayeredRoute, exportOriginalRoute, migrateRoute
   routeGeometryBaseline, toolchainFloorMap, type RouteMapping, type RouteSheet } from "./routeGeometry";
 
 const originalBytes = readFileSync(new URL("./fixtures/route-107004.json", import.meta.url));
+const originalSha256 = createHash("sha256").update(originalBytes).digest("hex");
+const canonicalOriginalSha256 = createHash("sha256")
+  .update(originalBytes.toString("utf8").replace(/\r\n/g, "\n"), "utf8")
+  .digest("hex");
 const original = JSON.parse(originalBytes.toString("utf8"));
 const blob = (value: unknown) => new Blob([JSON.stringify(value)]);
 // 此映射只使用离线测试 ID，不对应任何实际站内布局。
@@ -108,7 +113,8 @@ it("在工具链边界兼容两种楼层键，并拒绝来源别名冲突和重�
 
 it("保留 107004 原字节、笔画、工具图标、顺序及本地坐标，只派生三个槽", async () => {
   const project = await fixture();
-  expect(project.source.sha256).toBe("f1eff91738d65baddbf658bdf46e23874f9df34b506fbf214a47e97a25b53e4e");
+  expect(canonicalOriginalSha256).toBe("b1b3dfb98be502b7b8e3c03a1d5a0ff56b790140f5d96603f908b49c298feb58");
+  expect(project.source.sha256).toBe(originalSha256);
   expect(Buffer.from(await (await exportOriginalRoute(project)).arrayBuffer())).toEqual(originalBytes);
   const restored = await openLayeredRoute(await exportLayeredRoute(project));
   expect(restored).toEqual(project);
