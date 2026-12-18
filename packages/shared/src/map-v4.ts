@@ -446,9 +446,9 @@ function validateMapConfigV4Unchecked(value: unknown): {
         errors.push('显示难度请至少配置一个开放入口');
     }
   }
-  const layoutIds = new Set<number>(), entranceIds = new Set<string>();
+  const layoutIds = new Set<number>(), entranceIds = new Set<string>(), used = new Set<string>();
   const entryDefs = new Map(c.entranceTypes.map(e => [e.id, e]));
-  const floorSets = new Map<MapDifficulty, Set<string>>();
+  const diffMeta = new Map<MapDifficulty, { floors: Set<string>; allowed: Set<string>; filterOptions: Map<string, Set<string>> }>();
   const asset = (a: unknown, role: MediaRole) => obj(a) && mediaKey(a.key, role, '.webp');
   for (const l of c.layouts) {
     if (!obj(l) || !Number.isSafeInteger(l.id) || layoutIds.has(l.id) || (l.baseOnly !== undefined && l.baseOnly !== true) || typeof l.modeLocked !== 'boolean' || typeof l.published !== 'boolean' || !Number.isFinite(l.sort) || typeof l.name !== 'string' || typeof l.displayName !== 'string' || typeof l.remarks !== 'string' || !l.name.trim() || !l.displayName.trim()) {
@@ -464,28 +464,43 @@ function validateMapConfigV4Unchecked(value: unknown): {
     }
     if ((map?.purgedAt && (!l.deletedAt || l.published)) || (d.deletedAt && !l.deletedAt))
       errors.push(`布局 ${l.id} 关联的地图或难度已移除`);
-    let floors = floorSets.get(d);
-    if (!floors) {
-      floors = new Set(['full', ...d.floors.map(f => f.id)]);
-      floorSets.set(d, floors);
+    let meta = diffMeta.get(d);
+    if (!meta) {
+      const floors = new Set(['full']);
+      for (const f of d.floors) floors.add(f.id);
+      const allowed = new Set(d.entranceRules.allowed);
+      const filterOptions = new Map<string, Set<string>>();
+      if (d.entranceFilters) {
+        for (const type in d.entranceFilters) {
+          const opts = d.entranceFilters[type]?.filterOptions;
+          if (opts) {
+            const set = new Set<string>();
+            for (const o of opts) set.add(o.id);
+            filterOptions.set(type, set);
+          }
+        }
+      }
+      meta = { floors, allowed, filterOptions };
+      diffMeta.set(d, meta);
     }
+    const { floors, allowed, filterOptions } = meta;
     if (l.presentation !== undefined && !validPresentation(l.presentation, floors, 'Key', mediaKey))
       errors.push(`布局 ${l.id} 的矢量地图无效`);
     if (l.layeredSource !== undefined && !validLayeredSource(l))
       errors.push(`布局 ${l.id} 的分层源与当前底图或输出不符`);
-    for (const [id, a] of Object.entries(l.floorImages))
-      if (!floors.has(id) || !asset(a, id === 'full' ? 'full' : 'floor'))
+    for (const id in l.floorImages)
+      if (!floors.has(id) || !asset(l.floorImages[id], id === 'full' ? 'full' : 'floor'))
         errors.push(`布局 ${l.id} 的楼层图片无效`);
     if (l.floorRegions !== undefined) {
       const r = l.floorRegions;
       if (!obj(r) || !l.floorImages.full || typeof r.sourceKey !== 'string' || r.sourceKey !== l.floorImages.full.key || !Number.isSafeInteger(r.imageWidth) || !Number.isSafeInteger(r.imageHeight) || r.imageWidth <= 0 || r.imageHeight <= 0 || !obj(r.regions))
         errors.push(`布局 ${l.id} 的区域来源无效`);
       else
-        for (const [id, rect] of Object.entries(r.regions))
-          if (id === 'full' || !floors.has(id) || l.floorImages[id] || !validPixelRect(rect, r.imageWidth, r.imageHeight))
+        for (const id in r.regions)
+          if (id === 'full' || !floors.has(id) || l.floorImages[id] || !validPixelRect(r.regions[id], r.imageWidth, r.imageHeight))
             errors.push(`布局 ${l.id} 的楼层区域无效`);
     }
-    const used = new Set<string>();
+    used.clear();
     for (const e of l.entrances) {
       const def = entryDefs.get(e?.type);
       if (!obj(e) || typeof e.id !== 'string' || !e.id || entranceIds.has(e.id) || !def || (!e.deletedAt && used.has(e.type))) {
@@ -495,19 +510,22 @@ function validateMapConfigV4Unchecked(value: unknown): {
       entranceIds.add(e.id);
       if (!e.deletedAt)
         used.add(e.type);
-      if (!l.deletedAt && !e.deletedAt && !d.entranceRules.allowed.includes(e.type))
+      if (!l.deletedAt && !e.deletedAt && !allowed.has(e.type))
         errors.push(`布局 ${l.id} 的入口不允许录入`);
-      if (e.filterValue !== undefined && !d.entranceFilters?.[e.type]?.filterOptions.some(f => f.id === e.filterValue))
+      if (e.filterValue !== undefined && !filterOptions.get(e.type)?.has(e.filterValue))
         errors.push(`布局 ${l.id} 的分类不存在`);
       if ((e.image && !asset(e.image, 'entrance')) || (e.thumb && !asset(e.thumb, 'thumb')))
         errors.push(`布局 ${l.id} 的入口图片无效`);
       if (e.vector !== undefined && !validEntranceVector(e.vector, 'Key', mediaKey))
         errors.push(`布局 ${l.id} 的矢量入口无效`);
     }
-    if (l.published && !l.deletedAt)
-      errors.push(...layoutPublicationIssues(l, maps.get(l.gameMapId), false).map(e => `布局 ${l.id}：${e}`));
+    if (l.published && !l.deletedAt && (!l.floorImages.full || l.baseOnly))
+      errors.push(...layoutPublicationIssues(l, map, false).map(e => `布局 ${l.id}：${e}`));
   }
-  errors.push(...officialConfigIssues(c.layouts.filter(obj), { gameMaps: c.gameMaps.filter(obj), difficulties: c.difficulties.filter(obj) }));
+  errors.push(...officialConfigIssues(
+    errors.length ? c.layouts.filter(obj) : c.layouts,
+    { gameMaps: errors.length ? c.gameMaps.filter(obj) : c.gameMaps, difficulties: errors.length ? c.difficulties.filter(obj) : c.difficulties },
+  ));
   if (!errors.length) {
     // Most reads have no deleted definitions; build the index only when needed.
     let refs: ReturnType<typeof definitionReferences> | undefined;
@@ -558,38 +576,64 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string, svgBase = base
       viewBox, logicalWidth, logicalHeight, rasterWidth, rasterHeight,
     };
   };
-  const maps = new Map(c.gameMaps.filter(m => m.published && !m.deletedAt).map(m => [m.id, m]));
-  const types = new Map(c.entranceTypes.map(e => [e.id, e]));
+  const maps = new Map<string, GameMapV4>();
+  for (const m of c.gameMaps) if (m.published && !m.deletedAt) maps.set(m.id, m);
+  const types = new Map<string, EntranceDefinition>();
+  for (const e of c.entranceTypes) types.set(e.id, e);
   const ready = new Map<string, Set<string>>();
-  const visibleFloorSets = new Map<MapDifficulty, Set<string>>();
+  const usedModes = new Set<string>(), usedTypes = new Set<string>();
+  const diffCache = new Map<MapDifficulty, { ids: Set<string>; filterNames: Map<string, Map<string, string>> }>();
   const layouts: PublicLayoutV6[] = [];
   for (const l of sorted(c.layouts)) {
     const m = maps.get(l.gameMapId), d = difficultyFor(m, l.mode);
     if (!m || !d || !d.visible || d.deletedAt || !l.published || l.deletedAt || !l.floorImages.full)
       continue;
     const enabled = d.entranceRules.enabled;
-    const entrances = l.entrances.filter(e => enabled.includes(e.type) && completeEntrance(e)).sort((a, b) => enabled.indexOf(a.type) - enabled.indexOf(b.type)).map(e => {
+    let cached = diffCache.get(d);
+    if (!cached) {
+      const ids = new Set(['full']);
+      for (const f of d.floors) if (f.visible && !f.deletedAt) ids.add(f.id);
+      const filterNames = new Map<string, Map<string, string>>();
+      if (d.entranceFilters) {
+        for (const type in d.entranceFilters) {
+          const opts = d.entranceFilters[type]?.filterOptions;
+          if (opts) {
+            const byId = new Map<string, string>();
+            for (const o of opts) byId.set(o.id, o.name);
+            filterNames.set(type, byId);
+          }
+        }
+      }
+      cached = { ids, filterNames };
+      diffCache.set(d, cached);
+    }
+    const { ids, filterNames } = cached;
+    const matching: EntranceV4[] = [];
+    for (const e of l.entrances) if (!e.deletedAt && e.image && enabled.includes(e.type)) matching.push(e);
+    if (matching.length > 1) matching.sort((a, b) => enabled.indexOf(a.type) - enabled.indexOf(b.type));
+    const entrances: PublicEntranceV6[] = [];
+    for (const e of matching) {
       const def = types.get(e.type)!;
       const vector = e.vector;
-      return {
-        id: e.id, type: e.type, typeLabel: def.name, ...(e.filterValue ? { filterValue: e.filterValue, filterLabel: d.entranceFilters?.[e.type]?.filterOptions.find(f => f.id === e.filterValue)!.name } : {}), imageUrl: url(e.image!), thumbUrl: url(e.thumb ?? e.image!),
+      entrances.push({
+        id: e.id, type: e.type, typeLabel: def.name,
+        ...(e.filterValue ? { filterValue: e.filterValue, filterLabel: filterNames.get(e.type)!.get(e.filterValue)! } : {}),
+        imageUrl: url(e.image!), thumbUrl: url(e.thumb ?? e.image!),
         ...(vector ? { vector: { svgUrl: svgUrl(vector.svgKey), viewBox: vector.viewBox, logicalWidth: vector.logicalWidth, logicalHeight: vector.logicalHeight } } : {}),
-      };
-    });
+      });
+    }
     if (!entrances.length && !(includeBaseMaps && l.baseOnly))
       continue;
+    usedModes.add(l.mode);
     const key = `${m.id}/${d.difficultyId}`;
     let readySet = ready.get(key);
     if (!readySet) {
       readySet = new Set();
       ready.set(key, readySet);
     }
-    for (const e of entrances) readySet.add(e.type);
-    let ids = visibleFloorSets.get(d);
-    if (!ids) {
-      ids = new Set(['full']);
-      for (const f of d.floors) if (f.visible && !f.deletedAt) ids.add(f.id);
-      visibleFloorSets.set(d, ids);
+    for (const e of entrances) {
+      readySet.add(e.type);
+      usedTypes.add(e.type);
     }
     let floorRegions: PublicLayoutV6['floorRegions'];
     if (l.floorRegions) {
@@ -634,9 +678,12 @@ export function toPublicMapConfigV6(c: MapConfigV4, base: string, svgBase = base
       ...(floorRegions ? { floorRegions } : {}), entrances
     });
   }
-  const usedModes = new Set(layouts.map(l => l.mode)), usedTypes = new Set(layouts.flatMap(l => l.entrances.map(e => e.type)));
   return {
-    schemaVersion: 6, dataVersion: c.version, updatedAt: c.updatedAt, defaultFloor: 'full', dictionaries: { modes: structuredClone(c.difficulties.filter(d => !d.deletedAt && usedModes.has(d.id))), entrances: structuredClone(c.entranceTypes.filter(d => !d.deletedAt && usedTypes.has(d.id))) },
+    schemaVersion: 6, dataVersion: c.version, updatedAt: c.updatedAt, defaultFloor: 'full',
+    dictionaries: {
+      modes: c.difficulties.filter(d => !d.deletedAt && usedModes.has(d.id)).map(d => ({ ...d })),
+      entrances: c.entranceTypes.filter(d => !d.deletedAt && usedTypes.has(d.id)).map(d => ({ ...d })),
+    },
     gameMaps: sorted([...maps.values()]).map(m => ({
       id: m.id, name: m.name, sort: m.sort, published: true, ...(m.season ? { season: m.season } : {}), difficulties: sorted(m.difficulties).filter(d => ready.has(`${m.id}/${d.difficultyId}`)).map(d => ({
         difficultyId: d.difficultyId, sort: d.sort, floors: sorted(d.floors).filter(f => f.visible && !f.deletedAt).map(f => ({ id: f.id, name: f.name, sort: f.sort, visible: true })), enabledEntrances: d.entranceRules.enabled.filter(e => ready.get(`${m.id}/${d.difficultyId}`)!.has(e)),
