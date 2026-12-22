@@ -4,6 +4,7 @@ import { CHANGELOG_TAG_LABELS } from "@idv-map/shared";
 import HandbookIcon from "../components/HandbookIcon.vue";
 import ChangelogContent from "../components/ChangelogContent.vue";
 import { ENABLE_FEEDBACK } from "../capabilities";
+import { fallbackChangelogEntries } from "../data/changelog-snapshot";
 import { formatChangelogDate, useChangelog } from "../composables/useChangelog";
 import { openFeedbackModal } from "../composables/useFeedbackModal";
 
@@ -18,11 +19,17 @@ const {
 
 const batchSize = 10;
 const visibleCount = ref(batchSize);
+// 空的动态日志库沿用站内历史，避免将归档编号写入动态日志已读水位。
+const displayEntries = computed(() =>
+  ENABLE_FEEDBACK && loaded.value && !error.value && entries.value.length === 0
+    ? fallbackChangelogEntries
+    : entries.value,
+);
 const visibleEntries = computed(() =>
-  entries.value.slice(0, visibleCount.value),
+  displayEntries.value.slice(0, visibleCount.value),
 );
 const remainingCount = computed(() =>
-  Math.max(0, entries.value.length - visibleCount.value),
+  Math.max(0, displayEntries.value.length - visibleCount.value),
 );
 
 function retry() {
@@ -82,7 +89,7 @@ watch(loaded, (isLoaded) => {
       <p>{{ error }}</p>
       <button type="button" class="load-more" @click="retry">重新加载</button>
     </div>
-    <div v-else-if="entries.length" class="updates-list">
+    <div v-else-if="displayEntries.length" class="updates-list">
       <details
         v-for="(entry, index) in visibleEntries"
         :key="entry.id"

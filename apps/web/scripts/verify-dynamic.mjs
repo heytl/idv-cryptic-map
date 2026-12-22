@@ -24,6 +24,12 @@ const errors=[];
 try {
   const context=await browser.newContext({viewport:{width:375,height:844},serviceWorkers:'block'});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/changelog.json', route => route.fulfill({
+    json: { schemaVersion: 1, revision: 0, latestPopupId: 0, total: 0, entries: [] },
+  }));
+  await page.goto(base + '/changelog');
+  await page.locator('.update-entry').getByText('地图难度与入口配置', { exact: true }).waitFor();
+  await page.unroute('**/changelog.json');
   await page.goto(base + "/");
   await page.locator(".condition-summary").click();
   const conditions = page.getByRole("dialog");
