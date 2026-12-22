@@ -1,9 +1,21 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, watchEffect } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, watch, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { formatBeijingDateDot, formatUpdatedAt } from "@idv-map/shared";
+import {
+  ENTRANCE_LABELS,
+  MODE_LABELS,
+  formatBeijingDateDot,
+  formatUpdatedAt,
+} from "@idv-map/shared/dynamic";
 import OfflineCache from "./components/OfflineCache.vue";
-import { gameMaps, mapsV2UpdatedAt } from "./data/maps-v2";
+import {
+  ENABLE_CHANGELOG_FETCH,
+  ENABLE_CHANGELOG_POPUP,
+  ENABLE_FEEDBACK,
+} from "./capabilities";
+import { useChangelog } from "./composables/useChangelog";
+import { openFeedbackModal } from "./composables/useFeedbackModal";
+import { gameMaps, mapsV2Loaded, mapsV2UpdatedAt } from "./data/maps-v2";
 import { projectInfo } from "./data/project-info";
 import { preferredCatalog } from "./catalogPreferences";
 import { currentLayout, returnToCatalog } from "./layoutNavigation";
@@ -15,6 +27,17 @@ const isAppendix = computed(() =>
   ["about", "changelog"].includes(String(route.name)),
 );
 const StrategyView = defineAsyncComponent(strategyView);
+const ChangelogPopup =
+  !import.meta.env.VITE_MINITOOL && ENABLE_CHANGELOG_POPUP
+    ? defineAsyncComponent(() => import("./components/ChangelogPopup.vue"))
+    : null;
+const FeedbackDialog =
+  !import.meta.env.VITE_MINITOOL &&
+  !import.meta.env.VITE_STATIC_BUILD &&
+  !import.meta.env.VITE_MAP_API_BASE_URL
+    ? defineAsyncComponent(() => import("./components/FeedbackDialog.vue"))
+    : null;
+
 const layout = computed(() => currentLayout(router));
 const internalDetail = computed(() => route.name === "home" && !!layout.value);
 const showProjectEntry = computed(() => route.name === "home" && !internalDetail.value);
@@ -26,9 +49,69 @@ const mapsUpdatedAt = computed(() =>
 const activeGameMapId = computed(() => layout.value?.gameMapId ??
   (showProjectEntry.value ? preferredCatalog(gameMaps)?.gameMapId : undefined));
 
+const {
+  loaded: changelogLoaded,
+  ensureChangelog,
+  maybeOpenChangelogPopup,
+  refreshChangelogIfStale,
+} = useChangelog();
+
 const goHome = () => {
   returnToCatalog(router, layout.value);
 };
+
+function openCatalogFeedback() {
+  if (!ENABLE_FEEDBACK) return;
+  const selection = preferredCatalog(gameMaps);
+  const selectedMap = selection ? gameMaps.find((m) => m.id === selection.gameMapId) : undefined;
+  openFeedbackModal({
+    defaultCategory: "suggestion",
+    context: {
+      pageType: "catalog",
+      gameMapId: selection?.gameMapId,
+      gameMapName: selectedMap?.name,
+      mode: selection?.mode,
+      modeLabel: selection?.mode ? MODE_LABELS[selection.mode] ?? selection.mode : undefined,
+      entranceType: selection?.entrance,
+      entranceLabel: selection?.entrance
+        ? ENTRANCE_LABELS[selection.entrance] ?? selection.entrance
+        : undefined,
+      filter: selection?.filter,
+      pageUrl: typeof window !== "undefined" ? window.location.pathname : "/",
+    },
+  });
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === "visible" && showProjectEntry.value) {
+    void refreshChangelogIfStale(true);
+  }
+}
+
+onMounted(() => {
+  if (ENABLE_CHANGELOG_FETCH) {
+    void ensureChangelog();
+  }
+  if (ENABLE_CHANGELOG_POPUP && typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+});
+
+onUnmounted(() => {
+  if (ENABLE_CHANGELOG_POPUP && typeof document !== "undefined") {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  }
+});
+
+watch(
+  [showProjectEntry, mapsV2Loaded, changelogLoaded],
+  ([onHome, mapsReady, logReady]) => {
+    if (ENABLE_CHANGELOG_POPUP && onHome && mapsReady && logReady) {
+      maybeOpenChangelogPopup(true);
+    }
+  },
+  { flush: "post" },
+);
 
 // 页面级布局状态：详情页占满高度，目录页使用紧凑页头。
 watchEffect(() => {
@@ -103,8 +186,28 @@ watchEffect(() => {
         >
         <OfflineCache v-if="activeGameMapId" :game-map-id="activeGameMapId" />
       </div>
+      <div
+        v-if="showProjectEntry"
+        class="footer-actions"
+        aria-label="页脚快捷入口"
+      >
+        <RouterLink to="/changelog" class="footer-action-button">
+          更新日志
+        </RouterLink>
+        <button
+          v-if="ENABLE_FEEDBACK"
+          type="button"
+          class="footer-action-button"
+          @click="openCatalogFeedback"
+        >
+          问题反馈
+        </button>
+      </div>
     </footer>
   </div>
+
+  <component :is="ChangelogPopup" v-if="ChangelogPopup" />
+  <component :is="FeedbackDialog" v-if="FeedbackDialog" />
 </template>
 
 <style scoped>

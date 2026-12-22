@@ -22,7 +22,17 @@ function statement(sql, args = []) {
   return {
     bind: (...values) => statement(sql, values),
     all: async () => ({ results: db.prepare(sql).all(...args) }),
-    run: async () => ({ results: [], meta: db.prepare(sql).run(...args) }),
+    run: async () => {
+      const res = db.prepare(sql).run(...args);
+      return {
+        results: [],
+        meta: {
+          ...res,
+          changes: Number(res.changes ?? 0),
+          last_row_id: Number(res.lastInsertRowid ?? 0),
+        },
+      };
+    },
     execute: () => ({ results: db.prepare(sql).all(...args) }),
   };
 }
@@ -92,6 +102,7 @@ const env = {
   DEV_DISABLE_AUTH: '1', // Only reached after the server's own Basic authentication gate.
   RELATIVE_MEDIA_URLS: '1',
   TELEMETRY_WECHAT_APP_ID: process.env.TELEMETRY_WECHAT_APP_ID,
+  TRUST_PROXY_IP_HEADER: process.env.TRUST_PROXY_IP_HEADER,
   CONFIG: {
     get: async (key, type) => { const value = db.prepare('SELECT value FROM kv WHERE key=?').get(key)?.value ?? null; return value && type === 'json' ? JSON.parse(value) : value; },
     compareAndSetCurrent: async (value, expected) => switchConfig.run(value, expected).changes === 1,
@@ -133,6 +144,31 @@ const env = {
     if (!bucket) { bucket = { start: now, count: 0 }; limits.set(key, bucket); }
     return { success: ++bucket.count <= 60 };
   } },
+  FEEDBACK_LIMITER: { limit: async ({ key }) => {
+    const now = Date.now();
+    for (const [ip, value] of feedbackLimits) {
+      if (now - value.hourStart >= 3600000) feedbackLimits.delete(ip);
+    }
+    let bucket = feedbackLimits.get(key);
+    if (!bucket) {
+      bucket = { minStart: now, minCount: 0, hourStart: now, hourCount: 0 };
+      feedbackLimits.set(key, bucket);
+    }
+    if (now - bucket.minStart >= 60000) {
+      bucket.minStart = now;
+      bucket.minCount = 0;
+    }
+    if (now - bucket.hourStart >= 3600000) {
+      bucket.hourStart = now;
+      bucket.hourCount = 0;
+    }
+    if (bucket.minCount >= 15 || bucket.hourCount >= 100) {
+      return { success: false };
+    }
+    bucket.minCount += 1;
+    bucket.hourCount += 1;
+    return { success: true };
+  } },
   ASSETS: { fetch: async request => {
     const path = decodeURIComponent(new URL(request.url).pathname);
     const root = resolve('apps/web/dist');
@@ -147,6 +183,7 @@ const env = {
 };
 const auth = createAuth(db, adminKey);
 const limits = new Map();
+const feedbackLimits = new Map();
 // Serialize requests so read/check/backup/save cannot interleave across editors.
 let queue = Promise.resolve();
 const server = createServer((req, res) => {

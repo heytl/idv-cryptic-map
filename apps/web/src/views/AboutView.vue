@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
+import { CHANGELOG_TAG_LABELS } from "@idv-map/shared";
 import HandbookIcon from "../components/HandbookIcon.vue";
 import ChangelogContent from "../components/ChangelogContent.vue";
+import { ENABLE_FEEDBACK } from "../capabilities";
+import { formatChangelogDate, useChangelog } from "../composables/useChangelog";
+import { openFeedbackModal } from "../composables/useFeedbackModal";
 import { projectInfo } from "../data/project-info";
-import { latestUpdate } from "../data/changelog";
+
+const {
+  latestUpdate,
+  loading: changelogLoading,
+  error: changelogError,
+  ensureChangelog,
+} = useChangelog();
 
 const copyStatus = ref("");
 async function copyWebsite() {
@@ -14,6 +24,21 @@ async function copyWebsite() {
     copyStatus.value = "复制未成功，请长按或选中上方网址复制。";
   }
 }
+
+function openAboutFeedback() {
+  if (!ENABLE_FEEDBACK) return;
+  openFeedbackModal({
+    defaultCategory: "suggestion",
+    context: {
+      pageType: "about",
+      pageUrl: "/about",
+    },
+  });
+}
+
+onMounted(() => {
+  void ensureChangelog();
+});
 </script>
 
 <template>
@@ -106,17 +131,29 @@ async function copyWebsite() {
           <article v-if="latestUpdate" class="latest-update">
             <div class="latest-meta">
               <strong>{{ latestUpdate.version }}</strong
-              ><span class="latest-status">{{ latestUpdate.status }}</span
-              ><time :datetime="latestUpdate.date">{{
-                latestUpdate.date.replaceAll("-", ".")
+              ><span class="latest-status">{{
+                CHANGELOG_TAG_LABELS[latestUpdate.tag]
+              }}</span
+              ><time :datetime="latestUpdate.publishedAt">{{
+                formatChangelogDate(latestUpdate.publishedAt)
               }}</time>
             </div>
             <h3>{{ latestUpdate.title }}</h3>
+            <p v-if="latestUpdate.summary" class="latest-summary">
+              {{ latestUpdate.summary }}
+            </p>
             <ChangelogContent
               :blocks="latestUpdate.blocks"
               :heading-level="4"
             />
           </article>
+          <p v-else-if="changelogLoading" class="access-note" role="status">
+            正在加载更新日志…
+          </p>
+          <p v-else-if="changelogError" class="access-note" role="status">
+            {{ changelogError }}
+          </p>
+          <p v-else class="access-note">暂无更新记录。</p>
         </section>
       </div>
 
@@ -153,6 +190,14 @@ async function copyWebsite() {
             <HandbookIcon name="message" />
             <h2 id="feedback-title">问题反馈</h2>
           </div>
+          <button
+            v-if="ENABLE_FEEDBACK"
+            type="button"
+            class="feedback-button feedback-button-primary"
+            @click="openAboutFeedback"
+          >
+            <HandbookIcon name="message" />在线提交反馈
+          </button>
           <a
             class="feedback-button"
             :href="projectInfo.feedbackUrl"
@@ -515,9 +560,20 @@ async function copyWebsite() {
 .latest-update h3 {
   margin: 10px 0 8px;
   color: var(--text-light);
+  font-family: "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei", serif;
   font-size: 16px;
   line-height: 1.6;
   font-weight: 500;
+}
+.latest-summary {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--gold-dark);
+  background: rgba(195, 161, 104, 0.06);
+  color: #dcd2c0;
+  font-family: "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei", serif;
+  font-size: 13.5px;
+  line-height: 1.65;
 }
 .about-sidebar {
   display: flex;
@@ -642,6 +698,21 @@ async function copyWebsite() {
 .feedback-button:hover {
   color: var(--gold-hover);
   background: #242724;
+}
+.feedback-button-primary {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #16130e;
+  font-weight: 600;
+  cursor: pointer;
+}
+.feedback-button-primary:hover {
+  background: var(--gold-hover);
+  border-color: var(--gold-hover);
+  color: #16130e;
+}
+.feedback-button-primary + .feedback-button {
+  margin-top: 10px;
 }
 .feedback-button:focus-visible {
   outline: 2px solid var(--gold);

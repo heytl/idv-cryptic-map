@@ -1145,6 +1145,44 @@ body.catalog-v2-view-active .header-decoration {
   margin-top: 4px;
 }
 
+.footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 14px;
+}
+
+.footer-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 6px 16px;
+  border: 1px solid rgba(195, 161, 104, 0.34);
+  border-radius: 999px;
+  background: rgba(20, 22, 26, 0.78);
+  color: var(--gold);
+  appearance: none;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 160ms, background-color 160ms, color 160ms;
+}
+
+.footer-action-button:hover {
+  border-color: var(--gold);
+  background: rgba(195, 161, 104, 0.14);
+  color: var(--gold-hover);
+  text-decoration: none;
+}
+
 .footer-copyright-title,
 .footer-about-entry {
   display: inline-flex;

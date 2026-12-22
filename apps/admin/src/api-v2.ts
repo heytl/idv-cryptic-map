@@ -1,4 +1,16 @@
-import type { AssetRef, MapConfigV3 } from "@idv-map/shared/dynamic";
+import type {
+  AdminChangelogItem,
+  AdminChangelogListResponse,
+  AdminFeedbackItem,
+  AdminFeedbackListResponse,
+  AssetRef,
+  ChangelogMutationInput,
+  ChangelogStatus,
+  FeedbackCategory,
+  FeedbackStatus,
+  FeedbackSummary,
+  MapConfigV3,
+} from "@idv-map/shared/dynamic";
 import { ApiError } from "./http";
 export const API_BASE = (import.meta.env.VITE_MAP_API_BASE_URL || "").replace(
   /\/$/,
@@ -59,6 +71,12 @@ const KNOWN_ERROR_MESSAGES: Record<string, string> = {
   invalid_date_range: "查询日期范围无效，需在最近 90 天内",
   invalid_event: "统计事件格式无效",
   invalid_layout: "目标布局不存在或已无效",
+  invalid_changelog: "更新日志信息填写不完整或格式无效",
+  changelog_not_empty: "已存在更新日志记录，无需重复导入历史记录",
+  invalid_feedback: "反馈处理信息格式无效",
+  duplicate_feedback: "近期已收到相同内容的反馈",
+  submitted_too_fast: "提交过快，请稍后再试",
+  spam_detected: "提交未通过安全校验",
 };
 
 const hasOwn = (obj: object, key: PropertyKey): boolean =>
@@ -179,4 +197,113 @@ export function uploadImageV2(
   form.append("kind", kind);
   form.append("file", file, `${kind}.${svg ? "svg" : "webp"}`);
   return request("/api/admin/v4/images", { method: "POST", body: form });
+}
+
+export function fetchAdminChangelogs(params: {
+  status?: ChangelogStatus | "";
+  notifyPopup?: boolean | "";
+  search?: string;
+  page?: number;
+  pageSize?: number;
+} = {}): Promise<AdminChangelogListResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set("status", params.status);
+  if (typeof params.notifyPopup === "boolean") {
+    query.set("notifyPopup", String(params.notifyPopup));
+  }
+  if (params.search?.trim()) query.set("search", params.search.trim());
+  if (params.page) query.set("page", String(params.page));
+  if (params.pageSize) query.set("pageSize", String(params.pageSize));
+  const qs = query.toString();
+  return request(`/api/admin/v4/changelogs${qs ? `?${qs}` : ""}`);
+}
+
+export function createAdminChangelog(
+  input: ChangelogMutationInput,
+): Promise<AdminChangelogItem> {
+  return request("/api/admin/v4/changelogs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateAdminChangelog(
+  id: number,
+  input: ChangelogMutationInput,
+): Promise<AdminChangelogItem> {
+  return request(`/api/admin/v4/changelogs/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function publishAdminChangelog(
+  id: number,
+  options?: { notifyPopup?: boolean; publishedAt?: string },
+): Promise<AdminChangelogItem> {
+  return request(`/api/admin/v4/changelogs/${id}/publish`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
+export function unpublishAdminChangelog(id: number): Promise<AdminChangelogItem> {
+  return request(`/api/admin/v4/changelogs/${id}/unpublish`, {
+    method: "POST",
+  });
+}
+
+export function deleteAdminChangelog(id: number): Promise<{ deleted: true; id: number }> {
+  return request(`/api/admin/v4/changelogs/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function seedLegacyChangelogs(): Promise<{ imported: number }> {
+  return request("/api/admin/v4/changelogs/seed-legacy", {
+    method: "POST",
+  });
+}
+
+export function fetchFeedbackSummary(): Promise<FeedbackSummary> {
+  return request("/api/admin/v4/feedback/summary");
+}
+
+export function fetchAdminFeedback(params: {
+  status?: FeedbackStatus | "";
+  category?: FeedbackCategory | "";
+  gameMapId?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+} = {}): Promise<AdminFeedbackListResponse> {
+  const query = new URLSearchParams();
+  if (params.status) query.set("status", params.status);
+  if (params.category) query.set("category", params.category);
+  if (params.gameMapId) query.set("gameMapId", params.gameMapId);
+  if (params.search?.trim()) query.set("search", params.search.trim());
+  if (params.page) query.set("page", String(params.page));
+  if (params.pageSize) query.set("pageSize", String(params.pageSize));
+  const qs = query.toString();
+  return request(`/api/admin/v4/feedback${qs ? `?${qs}` : ""}`);
+}
+
+export function patchAdminFeedback(
+  id: number,
+  patch: { status?: FeedbackStatus; adminNote?: string },
+): Promise<AdminFeedbackItem> {
+  return request(`/api/admin/v4/feedback/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteAdminFeedback(id: number): Promise<{ deleted: true; id: number }> {
+  return request(`/api/admin/v4/feedback/${id}`, {
+    method: "DELETE",
+  });
 }

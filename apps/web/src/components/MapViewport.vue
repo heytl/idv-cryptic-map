@@ -383,6 +383,9 @@ function onViewportClick(e: MouseEvent) {
         </svg>
       </button>
     </div>
+    <div v-if="!isFullscreen" class="map-bottom-left-slot" @click.stop>
+      <slot name="bottom-left" />
+    </div>
   </div>
 </template>
 

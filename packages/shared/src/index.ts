@@ -8,6 +8,7 @@ export * from "./map-client";
 export * from "./viewport";
 export * from "./project-info";
 export * from "./changelog";
+export * from "./feedback";
 export { definitionReferences, purgeGameMap } from './definition-references';
 export { createVisitTracker } from "./visit-tracker";
 export { migrateV3ToV4, normalizeMapConfigV4, validateMapConfigV4, toPublicMapConfigV6, projectLegacyConfig, assetKeysV4, isPublicMapConfigV6, hydrateConfigV6, validId, entranceFilterFor } from './map-v4';

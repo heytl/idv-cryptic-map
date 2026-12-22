@@ -5,6 +5,7 @@ import {
   resolveFloorSource,
   resolveViewportOrientation,
   ENTRANCE_LABELS,
+  MODE_LABELS,
   enabledEntranceTypes,
   catalogFilterTitle,
   type EntranceType,
@@ -14,8 +15,11 @@ import {
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import FloorSwitchV2 from "../components/FloorSwitchV2.vue";
+import HandbookIcon from "../components/HandbookIcon.vue";
 import LegendBox from "../components/LegendBox.vue";
 import MapViewport from "../components/MapViewport.vue";
+import { ENABLE_FEEDBACK } from "../capabilities";
+import { openFeedbackModal } from "../composables/useFeedbackModal";
 import {
   availableFloors,
   gameMaps,
@@ -25,7 +29,7 @@ import {
   mapsV2Loaded,
   mapsV2Loading,
 } from "../data/maps-v2";
-import { findOfficialLayout } from "../data/official-layout";
+import { findOfficialLayout, officialLayoutPath } from "../data/official-layout";
 import { currentLayout, initialEntrance, returnToCatalog } from "../layoutNavigation";
 import { retryMapsRoute } from "../v2Navigation";
 import { layoutRouteChoices, useRoutePreference } from "../routePreference";
@@ -153,6 +157,38 @@ function warmRouteMenu() {
 function goBack() {
   returnToCatalog(router, map.value);
 }
+
+function openMapFeedback(closeDrawer = false) {
+  if (!ENABLE_FEEDBACK) return;
+  if (closeDrawer && referenceDialog.value?.open) {
+    referenceDialog.value.close();
+  }
+  const layout = map.value;
+  const currentShort = layout ? officialLayoutPath(layout) ?? undefined : undefined;
+  openFeedbackModal({
+    defaultCategory: "map_error",
+    context: {
+      pageType: "strategy",
+      gameMapId: layout?.gameMapId,
+      gameMapName: currentGameMap.value?.name,
+      mode: layout?.mode,
+      modeLabel: layout?.mode ? MODE_LABELS[layout.mode] ?? layout.mode : undefined,
+      layoutId: layout?.id,
+      layoutName: layout?.displayName,
+      shortPath: currentShort,
+      entranceType: entrance.value?.type,
+      entranceLabel:
+        entrance.value?.typeLabel ||
+        (entrance.value?.type ? ENTRANCE_LABELS[entrance.value.type] ?? entrance.value.type : undefined),
+      floor: floor.value,
+      floorLabel: floorLabels.value[floor.value] ?? floor.value,
+      routeId: showRoute.value ? selected.value?.routeId ?? undefined : undefined,
+      routeName: showRoute.value ? selected.value?.name ?? undefined : undefined,
+      showRoute: showRoute.value,
+      pageUrl: currentShort || (typeof window !== "undefined" ? window.location.pathname : "/"),
+    },
+  });
+}
 </script>
 
 <template>
@@ -204,6 +240,15 @@ function goBack() {
               </button>
             </div>
             <LegendBox />
+            <button
+              v-if="ENABLE_FEEDBACK"
+              type="button"
+              class="reference-feedback-btn"
+              @click="openMapFeedback(true)"
+            >
+              <HandbookIcon name="message" class="reference-feedback-icon" />
+              <span>本图有误？提交纠错反馈</span>
+            </button>
           </div>
         </div>
       </dialog>
@@ -213,7 +258,20 @@ function goBack() {
           :sources="floorSources" :floor-index="floorIndex" :show-route="showRoute"
           :route-choices="routeChoices" :selected-route="selected?.routeId" @select-route="selectRoute"
           @open-route-menu="warmRouteMenu"
-          @viewport-resize="onViewportResize" @change-floor="setFloor(floors[$event]!)" @floor-motion="trackFloorMotion" />
+          @viewport-resize="onViewportResize" @change-floor="setFloor(floors[$event]!)" @floor-motion="trackFloorMotion">
+          <template v-if="ENABLE_FEEDBACK" #bottom-left>
+            <button
+              type="button"
+              class="map-feedback-fab"
+              title="反馈本图路线或问题"
+              aria-label="反馈本图路线或问题"
+              @click="openMapFeedback(false)"
+            >
+              <HandbookIcon name="message" class="map-feedback-fab-icon" />
+              <span class="map-feedback-fab-label">反馈</span>
+            </button>
+          </template>
+        </MapViewport>
       </section>
     </div>
   </main>
@@ -369,7 +427,64 @@ function goBack() {
 .reference-dialog :deep(.legend-label) { color: var(--text-light); }
 .reference-dialog :deep(.legend-title) { color: var(--detail-muted); }
 .reference-heading { color: #e1c795; border-bottom: 1px solid var(--detail-line); padding-bottom: 8px; }
+.reference-feedback-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 42px;
+  margin-top: 16px;
+  padding: 9px 12px;
+  border: 1px solid rgba(195, 161, 104, 0.45);
+  border-radius: 4px;
+  background: rgba(195, 161, 104, 0.1);
+  color: var(--detail-brass);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease;
+}
+.reference-feedback-btn:hover {
+  background: rgba(195, 161, 104, 0.2);
+  border-color: var(--detail-brass);
+  color: #f3dfb8;
+}
+.reference-feedback-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.map-main-panel :deep(.map-bottom-left-slot) {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 8;
+}
+.map-feedback-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 11px;
+  border: 1px solid rgba(195, 161, 104, 0.34);
+  border-radius: 999px;
+  background: rgba(21, 29, 35, 0.68);
+  color: rgba(225, 199, 149, 0.88);
+  backdrop-filter: blur(4px);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease, opacity .18s ease;
+}
+.map-feedback-fab:hover {
+  background: rgba(28, 39, 47, 0.92);
+  border-color: var(--detail-brass);
+  color: #f3dfb8;
+}
+.map-feedback-fab-icon { width: 15px; height: 15px; flex-shrink: 0; }
 @media (max-width: 768px) {
+  .map-main-panel :deep(.map-bottom-left-slot) { left: 8px; bottom: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .map-feedback-fab { min-width: 36px; min-height: 36px; padding: 6px 8px; }
+  .map-feedback-fab-label { display: none; }
   .control-bar { grid-template-columns: auto minmax(0, 1fr) auto; }
   .floor-toggle-wrapper { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
   .reference-trigger { grid-column: 3; grid-row: 1; }

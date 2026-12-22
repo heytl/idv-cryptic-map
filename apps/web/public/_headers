@@ -51,6 +51,9 @@
 /maps-v6.json
   Cache-Control: no-cache, must-revalidate
 
+/changelog.json
+  Cache-Control: no-cache, must-revalidate
+
 # 后台管理（构建产物在 dist/admin/，assets 同样哈希命名）
 /admin/
   Cache-Control: no-cache, must-revalidate

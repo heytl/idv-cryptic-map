@@ -23,6 +23,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify font shard hashes and cmap ranges
+        run: |
+          python -m pip install fonttools==4.39.3 brotli==1.2.1
+          python apps/web/scripts/font-shards.py --check
+
       - name: Run tests
         run: pnpm test
 
@@ -60,6 +65,7 @@ jobs:
           done
           node scripts/verify-entrances.mjs
           node apps/web/scripts/verify-dynamic.mjs
+          node apps/web/scripts/verify-fonts.mjs
           node apps/web/scripts/verify-publication-lock.mjs
           node scripts/verify-dynamic-performance.mjs
           pnpm verify:pwa:update

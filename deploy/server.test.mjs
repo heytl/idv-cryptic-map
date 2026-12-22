@@ -152,7 +152,58 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
     assert.equal(await publicSvg('HEAD'), '');
     assert.equal((await fetch(base + '/r2/backups-v3/snapshot-v0.json')).status, 404);
     assert.equal((await call('/api/admin/v4/maps', { method: 'PUT', headers: { Origin: 'https://evil.example' } })).status, 403);
+    // 验证更新日志与系统反馈公开/后台接口及重启持久化
+    assert.equal((await fetch(base + '/api/admin/v4/changelogs')).status, 401);
+    assert.equal((await fetch(base + '/api/admin/v4/feedback')).status, 401);
+    const createdLogRes = await call('/api/admin/v4/changelogs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 'V6.9.0',
+        tag: 'release',
+        title: 'Docker 集成测试更新日志',
+        summary: '验证重启持久化与 ETag 304',
+        content: '- 持久化测试项',
+        status: 'published',
+        notifyPopup: true,
+      }),
+    });
+    assert.equal(createdLogRes.status, 201);
+    const publicLog = await fetch(base + '/changelog.json');
+    assert.equal(publicLog.status, 200);
+    const logEtag = publicLog.headers.get('etag');
+    assert.ok(logEtag);
+    assert.equal((await fetch(base + '/changelog.json', { headers: { 'If-None-Match': logEtag } })).status, 304);
+    assert.equal((await publicLog.json()).entries[0].version, 'V6.9.0');
+
+    // 公开反馈同源校验、写入与去重限流
+    const fbPayload = {
+      category: 'suggestion',
+      content: '这是一条用于验证 Docker 持久化与同源校验的系统反馈内容。',
+      openedDurationMs: 2500,
+      clientToken: 'docker-test-token-1234567890',
+      context: { pageType: 'catalog', pageUrl: '/' },
+    };
+    assert.equal((await fetch(base + '/feedback', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify(fbPayload),
+    })).status, 403);
+    const fbOk = await fetch(base + '/feedback', {
+      method: 'POST',
+      headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify(fbPayload),
+    });
+    assert.equal(fbOk.status, 201);
+    const fbDup = await fetch(base + '/feedback', {
+      method: 'POST',
+      headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify(fbPayload),
+    });
+    assert.equal(fbDup.status, 429);
     await stop(); await start();
+    assert.equal((await (await fetch(base + '/changelog.json')).json()).entries[0].version, 'V6.9.0');
+    assert.equal((await (await call('/api/admin/v4/feedback/summary')).json()).openCount, 1);
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie: RememberCookie } })).status, 200);
     assert.equal((await fetch(base + '/auth/logout', { method: 'POST', headers: { Cookie: RememberCookie, Origin: base } })).status, 200);
     assert.equal((await fetch(base + '/auth/session', { headers: { Cookie: RememberCookie } })).status, 401);
@@ -266,7 +317,9 @@ test('upgrade a populated legacy SQLite database without changing content until 
     const disk = new DatabaseSync(join(data, 'app.sqlite'), { readOnly: true });
     try {
       assert.equal(disk.prepare('SELECT value FROM kv WHERE key=?').get('config:v3:current').value, baseline);
-      assert.equal(disk.prepare('SELECT count(*) AS n FROM migrations').get().n, 2);
+      assert.equal(disk.prepare('SELECT count(*) AS n FROM migrations').get().n, 3);
+      assert.ok(disk.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='changelogs'").get());
+      assert.ok(disk.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='feedback_items'").get());
     } finally { disk.close(); }
     const stale = await fetch(base + '/api/admin/v4/maps', { method: 'PUT', headers, body: JSON.stringify({ config: legacy, baseVersion: legacy.version }) });
     assert.equal(stale.status, 409);

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
-  NButton,
   NAlert,
+  NBadge,
+  NButton,
   NDrawer,
   NDrawerContent,
   NEmpty,
@@ -18,17 +19,21 @@ import {
   type MenuOption,
 } from "naive-ui";
 import { formatUpdatedAt } from "@idv-map/shared";
-import { loadV2, saveV2, storeV2 } from "../store-v2";
+import { loadV2, refreshFeedbackSummary, saveV2, storeV2 } from "../store-v2";
 import { useIsNarrow } from "../ui";
 
 const V2Workspace = defineAsyncComponent(() => import("./V2Workspace.vue"));
 const GameMapManager = defineAsyncComponent(() => import("./GameMapManager.vue"));
 const StatsView = defineAsyncComponent(() => import("./StatsView.vue"));
+const ChangelogManager = defineAsyncComponent(() => import("./ChangelogManager.vue"));
+const FeedbackManager = defineAsyncComponent(() => import("./FeedbackManager.vue"));
 const BackupsView = defineAsyncComponent(() => import("./BackupsView.vue"));
 
 const sections = [
   { label: "布局管理", key: "layouts" },
   { label: "地图管理", key: "maps" },
+  { label: "更新日志", key: "changelogs" },
+  { label: "系统反馈", key: "feedback" },
   { label: "访问统计", key: "statistics" },
   { label: "备份与恢复", key: "backups" },
 ];
@@ -97,6 +102,8 @@ const description = computed(() => {
   const copy: Record<string, string> = {
     layouts: "整理地图布局、入口图与发布状态，保存修改后即时更新正式手册。",
     maps: "管理地图目录、标识和前台可见状态。",
+    changelogs: "撰写与发布更新日志，支持 1:1 预览并向回访玩家推送一次性弹窗。",
+    feedback: "集中查看并处理来自全站和地图详情页的玩家反馈工单。",
     statistics: "查看正式主站的访问趋势与分布。",
     backups: "浏览历史版本，并在需要时恢复内容。",
   };
@@ -104,9 +111,37 @@ const description = computed(() => {
 });
 const menuOptions = computed<MenuOption[]>(() =>
   sections.map((item) => ({
-    ...item,
+    key: item.key,
     disabled: storeV2.restoring && item.key !== view.value,
+    label:
+      item.key === "feedback" && storeV2.feedbackOpenCount > 0
+        ? () =>
+            h(
+              "span",
+              {
+                style:
+                  "display:inline-flex;align-items:center;justify-content:space-between;width:100%;gap:8px;",
+              },
+              [
+                h("span", item.label),
+                h(NBadge, {
+                  value: storeV2.feedbackOpenCount,
+                  max: 99,
+                  type: "error",
+                }),
+              ],
+            )
+        : item.label,
   })),
+);
+
+watch(
+  () => storeV2.pendingFocusLayoutId,
+  (layoutId) => {
+    if (layoutId != null && view.value !== "layouts") {
+      selectView("layouts");
+    }
+  },
 );
 
 function selectView(key: string): void {
@@ -164,6 +199,7 @@ onMounted(() => {
   void fetch('/auth/session').then(r => { if (r.ok) keyLogin.value = true; }).catch(() => {});
   window.addEventListener('admin-session-expired', onSessionExpired);
   if (!storeV2.loaded && !storeV2.loading) void loadV2();
+  void refreshFeedbackSummary();
   window.addEventListener("beforeunload", onBeforeUnload);
   window.addEventListener("keydown", onKeydown);
 });
@@ -281,6 +317,8 @@ onBeforeUnmount(() => {
             <template v-if="storeV2.loaded">
               <V2Workspace v-if="view === 'layouts'" />
               <GameMapManager v-else-if="view === 'maps'" />
+              <ChangelogManager v-else-if="view === 'changelogs'" />
+              <FeedbackManager v-else-if="view === 'feedback'" />
               <StatsView v-else-if="view === 'statistics'" />
               <BackupsView v-else />
             </template>
