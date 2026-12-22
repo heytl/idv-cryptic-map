@@ -28,6 +28,7 @@ const { blocks, headingLevel = 3 } = defineProps<{
 <style scoped>
 .update-content {
   color: var(--text-light);
+  font-family: "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei", serif;
   font-size: 14px;
   line-height: 1.85;
 }

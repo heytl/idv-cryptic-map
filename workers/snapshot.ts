@@ -1,7 +1,7 @@
 // Daily V4 backup plus optional Git snapshot. Legacy snapshots remain readable.
-import type { MapConfigV4 } from "../packages/shared/src/index";
+import { beijingDay, dayOffset, type MapConfigV4 } from "../packages/shared/src/index";
 import { maintenance } from "../packages/server/src/content";
-import { CloudflareContent, D1Statistics } from "./cloudflare";
+import { CloudflareContent, D1Feedback, D1Statistics } from "./cloudflare";
 import type { Env } from "./types";
 
 export const SNAPSHOT_V4_PATH = "apps/web/src/data/maps-v4.snapshot.json";
@@ -27,7 +27,13 @@ export async function runSnapshot(env: Env): Promise<void> {
   if (!env.CONFIG || !env.MEDIA) return;
 
   const repo = new CloudflareContent(env);
-  await maintenance(repo, env.STATS ? new D1Statistics(env.STATS) : undefined);
+  const now = new Date();
+  await maintenance(repo, env.STATS ? new D1Statistics(env.STATS) : undefined, now);
+  if (env.STATS) {
+    const feedbackBefore = new Date(now.getTime() - 180 * 86400000).toISOString();
+    const saltDayBefore = dayOffset(beijingDay(now), -30);
+    await new D1Feedback(env.STATS).prune(feedbackBefore, saltDayBefore);
+  }
   const config = await repo.read();
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return;
 

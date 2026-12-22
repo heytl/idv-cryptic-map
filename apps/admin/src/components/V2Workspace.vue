@@ -31,6 +31,7 @@ import {
 import { mediaUrl } from "../layoutMedia";
 import {
   activeMapsV2,
+  clearPendingFocusLayout,
   dismissUndoRemoveV2,
   loadV2,
   markDirtyV2,
@@ -263,6 +264,24 @@ function closeEditor(): void {
   editing.value = null;
   editingIsNew.value = false;
 }
+
+watch(
+  [() => storeV2.loaded, () => storeV2.pendingFocusLayoutId],
+  ([loaded, focusId]) => {
+    if (!loaded || focusId == null) return;
+    const target = activeMapsV2.value.find((item) => item.id === focusId);
+    clearPendingFocusLayout();
+    if (!target) {
+      message.warning(`未找到布局 #${focusId}，可能已被移除`);
+      return;
+    }
+    gameMapId.value = target.gameMapId;
+    activeMode.value = target.mode;
+    clearFilter();
+    editMap(target);
+  },
+  { immediate: true },
+);
 
 </script>
 

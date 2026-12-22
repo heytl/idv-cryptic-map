@@ -1,26 +1,88 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { CHANGELOG_TAG_LABELS } from "@idv-map/shared";
 import HandbookIcon from "../components/HandbookIcon.vue";
 import ChangelogContent from "../components/ChangelogContent.vue";
-import { changelog } from "../data/changelog";
+import { ENABLE_FEEDBACK } from "../capabilities";
+import { formatChangelogDate, useChangelog } from "../composables/useChangelog";
+import { openFeedbackModal } from "../composables/useFeedbackModal";
+
+const {
+  entries,
+  loading,
+  loaded,
+  error,
+  ensureChangelog,
+  markChangelogSeen,
+} = useChangelog();
 
 const batchSize = 10;
 const visibleCount = ref(batchSize);
-const visibleEntries = computed(() => changelog.slice(0, visibleCount.value));
-const remainingCount = computed(() =>
-  Math.max(0, changelog.length - visibleCount.value),
+const visibleEntries = computed(() =>
+  entries.value.slice(0, visibleCount.value),
 );
+const remainingCount = computed(() =>
+  Math.max(0, entries.value.length - visibleCount.value),
+);
+
+function retry() {
+  void ensureChangelog(true).then((ok) => {
+    if (ok) markChangelogSeen();
+  });
+}
+
+function openChangelogFeedback() {
+  if (!ENABLE_FEEDBACK) return;
+  openFeedbackModal({
+    defaultCategory: "suggestion",
+    context: {
+      pageType: "changelog",
+      pageUrl: "/changelog",
+    },
+  });
+}
+
+onMounted(() => {
+  void ensureChangelog().then((ok) => {
+    if (ok) markChangelogSeen();
+  });
+});
+
+watch(loaded, (isLoaded) => {
+  if (isLoaded) markChangelogSeen();
+});
 </script>
 
 <template>
   <main class="changelog-page view-panel active">
     <nav class="log-navigation" aria-label="页面导航">
-      <RouterLink to="/about" class="back-link"
-        ><HandbookIcon name="arrow-left" />关于手册</RouterLink
+      <div class="log-nav-left">
+        <RouterLink to="/" class="back-link"
+          ><HandbookIcon name="arrow-left" />地图目录</RouterLink
+        >
+        <span class="nav-sep" aria-hidden="true">·</span>
+        <RouterLink to="/about" class="back-link-secondary">关于手册</RouterLink>
+      </div>
+      <button
+        v-if="ENABLE_FEEDBACK"
+        type="button"
+        class="log-feedback-btn"
+        @click="openChangelogFeedback"
       >
+        <HandbookIcon name="message" />
+        <span>意见反馈</span>
+      </button>
     </nav>
     <h1>更新日志</h1>
-    <div class="updates-list">
+
+    <div v-if="loading && !entries.length" class="log-state" role="status">
+      正在加载更新日志…
+    </div>
+    <div v-else-if="error && !entries.length" class="log-state log-error" role="alert">
+      <p>{{ error }}</p>
+      <button type="button" class="load-more" @click="retry">重新加载</button>
+    </div>
+    <div v-else-if="entries.length" class="updates-list">
       <details
         v-for="(entry, index) in visibleEntries"
         :key="entry.id"
@@ -32,21 +94,25 @@ const remainingCount = computed(() =>
           <span class="update-summary">
             <span class="update-meta"
               ><strong>{{ entry.version }}</strong
-              ><span class="version-status">{{ entry.status }}</span
-              ><time :datetime="entry.date">{{
-                entry.date.replaceAll("-", ".")
+              ><span class="version-status" :class="`tag-${entry.tag}`">{{
+                CHANGELOG_TAG_LABELS[entry.tag]
+              }}</span
+              ><time :datetime="entry.publishedAt">{{
+                formatChangelogDate(entry.publishedAt)
               }}</time></span
             >
             <h2>{{ entry.title }}</h2>
           </span>
           <HandbookIcon name="chevron" class="update-chevron" />
         </summary>
+        <p v-if="entry.summary" class="entry-summary">{{ entry.summary }}</p>
         <ChangelogContent :blocks="entry.blocks" />
       </details>
     </div>
-    <p v-if="!changelog.length" class="empty-log">暂无更新记录。</p>
+    <p v-else class="empty-log">暂无更新记录。</p>
     <button
       v-if="remainingCount"
+      type="button"
       class="load-more"
       @click="visibleCount += batchSize"
     >
@@ -63,26 +129,80 @@ const remainingCount = computed(() =>
   max-width: 840px;
   margin: 0 auto;
   padding-bottom: 36px;
+  font-family: "Noto Serif SC", "Songti SC", "PingFang SC", "Microsoft YaHei", serif;
 }
 .log-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 24px;
 }
-.back-link {
+.log-nav-left {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+}
+.nav-sep {
+  color: var(--log-muted);
+}
+.back-link,
+.back-link-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   min-height: 44px;
   color: var(--gold);
   font-size: 14px;
   text-decoration: none;
 }
-.back-link:hover {
+.back-link-secondary {
+  color: var(--log-muted);
+}
+.back-link:hover,
+.back-link-secondary:hover {
   color: var(--gold-hover);
+}
+.log-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--gold-dark);
+  border-radius: 999px;
+  background: rgba(195, 161, 104, 0.1);
+  color: var(--gold);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 160ms, background-color 160ms, color 160ms;
+}
+.log-feedback-btn:hover {
+  border-color: var(--gold);
+  background: rgba(195, 161, 104, 0.18);
+  color: var(--gold-hover);
+}
+.log-feedback-btn svg {
+  width: 15px;
+  height: 15px;
 }
 h1 {
   font-size: 30px;
   font-weight: 600;
   color: var(--text-light);
+}
+.log-state {
+  margin-top: 28px;
+  padding: 24px;
+  border: 1px solid var(--log-border);
+  border-radius: 4px;
+  color: var(--log-muted);
+  text-align: center;
+}
+.log-error p {
+  margin: 0 0 12px;
+  color: #e9b4af;
 }
 .updates-list {
   margin-top: 32px;
@@ -142,12 +262,24 @@ h1 {
   font-weight: 500;
 }
 .version-status {
-  padding: 0 5px;
+  padding: 0 6px;
   border: 1px solid var(--gold-dark);
   border-radius: 2px;
   color: var(--text-light);
-  font-size: 10.5px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.version-status.tag-map {
+  border-color: #5c8a72;
+  color: #cbe7d7;
+}
+.version-status.tag-fix {
+  border-color: #6b88a8;
+  color: #d2e2f4;
+}
+.version-status.tag-notice {
+  border-color: #a45448;
+  color: #f3cbc4;
 }
 .update-meta time {
   margin-left: auto;
@@ -161,6 +293,15 @@ h1 {
   line-height: 1.6;
   font-weight: 500;
   transition: color 160ms;
+}
+.entry-summary {
+  margin: 4px 0 12px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--gold-dark);
+  background: rgba(195, 161, 104, 0.06);
+  color: #dfd5c4;
+  font-size: 13.5px;
+  line-height: 1.7;
 }
 .update-chevron {
   width: 18px;

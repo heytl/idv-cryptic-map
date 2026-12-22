@@ -10,7 +10,12 @@ export interface Env {
   TELEMETRY_LIMITER?: {
     limit(input: { key: string }): Promise<{ success: boolean }>;
   };
+  FEEDBACK_LIMITER?: {
+    limit(input: { key: string }): Promise<{ success: boolean }>;
+  };
   TELEMETRY_ORIGIN?: string;
+  /** Optional trusted proxy header name (e.g. X-Real-IP); off by default. */
+  TRUST_PROXY_IP_HEADER?: string;
   /** Native mini-program Referer allowlist; not a secret or user authentication. */
   TELEMETRY_WECHAT_APP_ID?: string;
 

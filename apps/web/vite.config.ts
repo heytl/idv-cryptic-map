@@ -95,6 +95,12 @@ export default defineConfig({
             handler: "NetworkFirst",
             options: { cacheName: "maps-config-v6", networkTimeoutSeconds: 3 },
           },
+          {
+            // 动态更新日志：在线优先回源验证（ETag 304 极速命中），断网 3 秒内回落最近缓存。
+            urlPattern: /\/changelog\.json(?:\?.*)?$/,
+            handler: "NetworkFirst",
+            options: { cacheName: "changelog-v1", networkTimeoutSeconds: 3 },
+          },
         ],
       },
     }),
@@ -108,6 +114,8 @@ export default defineConfig({
       "/maps-v5.json": "http://127.0.0.1:8787",
       "/maps-v4.json": "http://127.0.0.1:8787",
       "/maps-v6.json": "http://127.0.0.1:8787",
+      "/changelog.json": "http://127.0.0.1:8787",
+      "/feedback": "http://127.0.0.1:8787",
       "/telemetry": "http://127.0.0.1:8787",
       "/maps-v2.json": "http://127.0.0.1:8787",
       "/r2": "http://127.0.0.1:8787",

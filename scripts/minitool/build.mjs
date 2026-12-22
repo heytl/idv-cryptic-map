@@ -36,7 +36,7 @@ function validate(config, endpoint) {
     url.startsWith('/') && !url.startsWith('//') ? String(new URL(endpoint).origin) + url : url);
   if (!isPublicMapConfigV6(normalized, true)) throw Error('Public V6 snapshot failed shared validation');
 }
-const { config, configBytes, configPath, mediaRoot, publisher, snapshotSha, source } = await loadSource({ root, scratch, git, hash, validate });
+const { config, configBytes, configPath, mediaRoot, publisher, snapshotSha, source, changelogEntries } = await loadSource({ root, scratch, git, hash, validate });
 const originalImages = new Set(collectPublicMediaRefs(config).map(([item, key]) => capturedMediaPath(item[key])));
 const quality = imageQuality(process.env.MINITOOL_IMAGE_QUALITY);
 const sharp = quality === null ? null : require('sharp');
@@ -79,6 +79,10 @@ await build({
       if (path.endsWith('/apps/web/src/data/maps-v2.ts')) {
         transformed.add('snapshot-loader');
         return await readFile(resolve(here, 'data-loader.ts'), 'utf8');
+      }
+      if (path.endsWith('/apps/web/src/data/changelog-snapshot.ts') && Array.isArray(changelogEntries) && changelogEntries.length > 0) {
+        transformed.add('changelog-snapshot');
+        return `export const fallbackChangelogEntries = ${JSON.stringify(changelogEntries)};\n`;
       }
       if (path.endsWith('/apps/web/src/main.ts')) {
         transformed.add('entry');

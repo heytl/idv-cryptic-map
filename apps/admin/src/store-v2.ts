@@ -10,7 +10,12 @@ import {
   type MapConfigV3,
 } from "@idv-map/shared/dynamic";
 import { computed, reactive } from "vue";
-import { fetchConfigV2, restoreConfigV2, saveConfigV2 } from "./api-v2";
+import {
+  fetchConfigV2,
+  fetchFeedbackSummary,
+  restoreConfigV2,
+  saveConfigV2,
+} from "./api-v2";
 import { ApiError } from "./http";
 
 export interface RemovedLayoutRecord {
@@ -34,6 +39,8 @@ export const storeV2 = reactive({
   dirty: false,
   saving: false,
   restoring: false,
+  pendingFocusLayoutId: null as number | null,
+  feedbackOpenCount: 0,
 });
 let editRevision = 0;
 let loadedConfig: MapConfigV3 | undefined;
@@ -228,4 +235,18 @@ export const activeMapsV2 = computed(() =>
 );
 export function nextIdV2() {
   return Math.max(0, ...storeV2.maps.map((l) => l.id)) + 1;
+}
+export function requestFocusLayout(layoutId: number): void {
+  storeV2.pendingFocusLayoutId = layoutId;
+}
+export function clearPendingFocusLayout(): void {
+  storeV2.pendingFocusLayoutId = null;
+}
+export async function refreshFeedbackSummary(): Promise<void> {
+  try {
+    const summary = await fetchFeedbackSummary();
+    storeV2.feedbackOpenCount = summary.openCount;
+  } catch {
+    // 统计数据库未就绪或会话异常时静默保留原角标
+  }
 }

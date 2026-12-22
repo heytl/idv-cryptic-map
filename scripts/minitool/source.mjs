@@ -74,6 +74,25 @@ async function capture(endpoint, destination, validate, hash) {
   return { reused, downloaded };
 }
 
+async function captureChangelogSnapshot(endpoint) {
+  try {
+    const url = new URL('/changelog.json', endpoint);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (data?.schemaVersion === 1 && Array.isArray(data.entries) && data.entries.length > 0) {
+      return data.entries;
+    }
+  } catch {
+    // 线上尚未上线 /changelog.json 或离线快照构建时平滑回落内置静态日志
+  }
+  return null;
+}
+
 // 线上公开接口为默认来源，历史 Git 快照须显式选择。
 export async function loadSource({ root, scratch, git, hash, validate }) {
   const frozen = process.env.MINITOOL_SNAPSHOT_REF;
@@ -122,5 +141,6 @@ export async function loadSource({ root, scratch, git, hash, validate }) {
   const source = { kind: endpoint.href === productionUrl ? 'production-public-api' : 'custom-public-api',
     url: endpoint.href, capturedAt: captureInfo.capturedAt, configSha256: captureInfo.configSha256,
     configPath: relative(root, configPath).replaceAll('\\','/'), publisherSha, reusedImages: stats.reused, downloadedImages: stats.downloaded };
-  return { config, configBytes, configPath, mediaRoot: captured, publisher, snapshotSha: null, source };
+  const changelogEntries = preparedCapture ? null : await captureChangelogSnapshot(endpoint);
+  return { config, configBytes, configPath, mediaRoot: captured, publisher, snapshotSha: null, source, changelogEntries };
 }

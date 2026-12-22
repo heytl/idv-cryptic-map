@@ -2,6 +2,7 @@ import {
   assetKeysV4 as assetKeys,
   beijingDay,
   dayOffset,
+  FEEDBACK_MAX_BODY_BYTES,
   toPublicMapConfigV6,
   findOfficialLayoutInConfig,
   projectLegacyConfig,
@@ -16,11 +17,25 @@ import {
   saveContent,
   ServiceError,
 } from "../packages/server/src/content";
+import {
+  buildLegacyChangelogSeedRecords,
+  normalizePublishedAt,
+  parseAdminChangelogQuery,
+  validateChangelogInput,
+} from "../packages/server/src/changelog";
+import {
+  dailyIpHash,
+  parseAdminFeedbackQuery,
+  validateFeedbackPatch,
+  validateFeedbackSubmission,
+} from "../packages/server/src/feedback";
 import { makeVisit } from "../packages/server/src/telemetry";
 import {
   CloudflareAssets,
   CloudflareAuth,
   CloudflareContent,
+  D1Changelogs,
+  D1Feedback,
   D1Statistics,
 } from "./cloudflare";
 import { handleR2, SVG_CONTENT_TYPE, SVG_RESPONSE_HEADERS } from "./media";
@@ -111,6 +126,41 @@ function statsQuery(url: URL): StatsQuery {
   return q;
 }
 
+function parsePositiveIntId(raw: string): number {
+  if (!/^[1-9]\d{0,9}$/.test(raw)) {
+    throw new ServiceError(400, "invalid_payload", "无效的记录编号");
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function isFeedbackOriginAllowed(request: Request, env: Env): boolean {
+  const origin = request.headers.get("Origin");
+  if (!origin) return false;
+  const requestOrigin = new URL(request.url).origin;
+  if (env.TELEMETRY_ORIGIN) {
+    return requestOrigin === env.TELEMETRY_ORIGIN && origin === env.TELEMETRY_ORIGIN;
+  }
+  return origin === requestOrigin;
+}
+
+function feedbackClientIp(request: Request, env: Env): string {
+  const headerName = env.TRUST_PROXY_IP_HEADER?.trim();
+  if (headerName && /^[A-Za-z0-9-]+$/.test(headerName)) {
+    const trusted = request.headers.get(headerName)?.split(",")[0]?.trim();
+    if (trusted) return trusted;
+  }
+  return request.headers.get("CF-Connecting-IP") || "unknown";
+}
+
+function etagMatches(header: string | null, etag: string): boolean {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  return header
+    .split(",")
+    .map((part) => part.trim().replace(/^W\//, ""))
+    .includes(etag);
+}
+
 const fileExtension = /\.[a-z0-9]+$/i;
 
 async function documentAsset(request: Request, env: Env, path: string, status = 200) {
@@ -197,6 +247,62 @@ export async function handleRequest(
     return request.method === "HEAD"
       ? new Response(null, { headers: responseHeaders })
       : jsonResponse(output, 200, responseHeaders);
+  }
+  if (path === "/changelog.json") {
+    const headers = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "If-None-Match",
+      "Access-Control-Expose-Headers": "ETag",
+      "Cache-Control": "no-cache, must-revalidate",
+    };
+    if (request.method === "OPTIONS")
+      return new Response(null, { status: 204, headers });
+    if (!["GET", "HEAD"].includes(request.method))
+      return jsonError(405, "method_not_allowed");
+    if (!env.STATS)
+      return jsonError(503, "statistics_not_configured");
+    const rawLimit = Number.parseInt(url.searchParams.get("limit") || "50", 10);
+    const rawOffset = Number.parseInt(url.searchParams.get("offset") || "0", 10);
+    const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) ? rawLimit : 50));
+    const offset = Math.max(0, Math.min(10000, Number.isFinite(rawOffset) ? rawOffset : 0));
+    const changelogs = new D1Changelogs(env.STATS);
+    const revision = await changelogs.revision();
+    const etag = `"changelog-v1-${revision}${limit !== 50 || offset !== 0 ? `-${limit}-${offset}` : ""}"`;
+    const responseHeaders = { ...headers, ETag: etag };
+    if (etagMatches(request.headers.get("If-None-Match"), etag))
+      return new Response(null, { status: 304, headers: responseHeaders });
+    if (request.method === "HEAD")
+      return new Response(null, { headers: responseHeaders });
+    const payload = await changelogs.listPublic(limit, offset);
+    const actualEtag = `"changelog-v1-${payload.revision}${limit !== 50 || offset !== 0 ? `-${limit}-${offset}` : ""}"`;
+    return jsonResponse(payload, 200, { ...headers, ETag: actualEtag });
+  }
+  if (path === "/feedback") {
+    if (request.method !== "POST") return jsonError(405, "method_not_allowed");
+    if (!isFeedbackOriginAllowed(request, env))
+      return jsonError(403, "origin_not_allowed");
+    if (!env.STATS)
+      return jsonError(503, "statistics_not_configured");
+    if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json"))
+      return jsonError(415, "json_required");
+    const ip = feedbackClientIp(request, env);
+    if (env.FEEDBACK_LIMITER) {
+      const limited = await env.FEEDBACK_LIMITER.limit({ key: ip });
+      if (!limited.success) return jsonError(429, "rate_limited", "当前提交较多，请稍后再试");
+    }
+    const rawBody = await body(request, FEEDBACK_MAX_BODY_BYTES);
+    const now = new Date();
+    const day = beijingDay(now);
+    const feedbackRepo = new D1Feedback(env.STATS);
+    const salt = await feedbackRepo.getOrCreateDailySalt(day);
+    const ipHash = await dailyIpHash(ip, day, salt);
+    const record = await validateFeedbackSubmission(rawBody, {
+      ipHash,
+      userAgent: request.headers.get("User-Agent"),
+    });
+    const receipt = await feedbackRepo.submit(record, now);
+    return jsonResponse(receipt, 201, { "Cache-Control": "no-store" });
   }
   if (path === "/telemetry/events") {
     if (request.method !== "POST") return jsonError(405, "method_not_allowed");
@@ -333,6 +439,140 @@ export async function handleRequest(
     if (path === "/api/admin/v4/restore" && request.method === "POST") {
       const b = await body(request);
       return jsonResponse(await restoreContent(repo, storage, String(b.key), b.baseVersion));
+    }
+    if (path === "/api/admin/v4/changelogs") {
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const changelogs = new D1Changelogs(env.STATS);
+      if (request.method === "GET") {
+        const q = parseAdminChangelogQuery(url);
+        return jsonResponse(await changelogs.listAdmin(q), 200, {
+          "Cache-Control": "no-store",
+        });
+      }
+      if (request.method === "POST") {
+        const now = new Date();
+        const input = validateChangelogInput(await body(request, 64 * 1024), now);
+        return jsonResponse(
+          await changelogs.create(input, now.toISOString()),
+          201,
+          { "Cache-Control": "no-store" },
+        );
+      }
+      return jsonError(405, "method_not_allowed");
+    }
+    if (path === "/api/admin/v4/changelogs/seed-legacy") {
+      if (request.method !== "POST") return jsonError(405, "method_not_allowed");
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const changelogs = new D1Changelogs(env.STATS);
+      const seedRecords = buildLegacyChangelogSeedRecords();
+      return jsonResponse(
+        await changelogs.seedLegacy(seedRecords, new Date().toISOString()),
+        201,
+        { "Cache-Control": "no-store" },
+      );
+    }
+    const changelogActionMatch = path.match(/^\/api\/admin\/v4\/changelogs\/([^/]+)\/(publish|unpublish)$/);
+    if (changelogActionMatch) {
+      if (request.method !== "POST") return jsonError(405, "method_not_allowed");
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const id = parsePositiveIntId(changelogActionMatch[1]!);
+      const action = changelogActionMatch[2]!;
+      const changelogs = new D1Changelogs(env.STATS);
+      const nowIso = new Date().toISOString();
+      if (action === "publish") {
+        let opts: { notifyPopup?: boolean; publishedAt?: string } = {};
+        const rawBytes = await bytes(request, 16 * 1024);
+        if (rawBytes.byteLength > 0) {
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(new TextDecoder().decode(rawBytes));
+          } catch {
+            throw new ServiceError(400, "bad_json");
+          }
+          if (parsed && typeof parsed === "object") {
+            if (parsed.notifyPopup !== undefined) {
+              if (typeof parsed.notifyPopup !== "boolean") {
+                throw new ServiceError(400, "invalid_changelog", "弹窗推送标记无效");
+              }
+              opts.notifyPopup = parsed.notifyPopup;
+            }
+            if (parsed.publishedAt !== undefined && parsed.publishedAt !== null && parsed.publishedAt !== "") {
+              opts.publishedAt = normalizePublishedAt(parsed.publishedAt) ?? undefined;
+            }
+          }
+        }
+        return jsonResponse(await changelogs.publish(id, opts, nowIso), 200, {
+          "Cache-Control": "no-store",
+        });
+      }
+      return jsonResponse(await changelogs.unpublish(id, nowIso), 200, {
+        "Cache-Control": "no-store",
+      });
+    }
+    const changelogItemMatch = path.match(/^\/api\/admin\/v4\/changelogs\/([^/]+)$/);
+    if (changelogItemMatch) {
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const id = parsePositiveIntId(changelogItemMatch[1]!);
+      const changelogs = new D1Changelogs(env.STATS);
+      if (request.method === "PUT") {
+        const now = new Date();
+        const input = validateChangelogInput(await body(request, 64 * 1024), now);
+        return jsonResponse(
+          await changelogs.update(id, input, now.toISOString()),
+          200,
+          { "Cache-Control": "no-store" },
+        );
+      }
+      if (request.method === "DELETE") {
+        await changelogs.remove(id);
+        return jsonResponse({ deleted: true, id }, 200, {
+          "Cache-Control": "no-store",
+        });
+      }
+      return jsonError(405, "method_not_allowed");
+    }
+    if (path === "/api/admin/v4/feedback/summary") {
+      if (request.method !== "GET") return jsonError(405, "method_not_allowed");
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      return jsonResponse(await new D1Feedback(env.STATS).summary(), 200, {
+        "Cache-Control": "no-store",
+      });
+    }
+    if (path === "/api/admin/v4/feedback") {
+      if (request.method !== "GET") return jsonError(405, "method_not_allowed");
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const q = parseAdminFeedbackQuery(url);
+      return jsonResponse(await new D1Feedback(env.STATS).list(q), 200, {
+        "Cache-Control": "no-store",
+      });
+    }
+    const feedbackItemMatch = path.match(/^\/api\/admin\/v4\/feedback\/([^/]+)$/);
+    if (feedbackItemMatch) {
+      if (!env.STATS)
+        return jsonError(503, "statistics_not_configured", "数据库尚未配置");
+      const id = parsePositiveIntId(feedbackItemMatch[1]!);
+      const feedbackRepo = new D1Feedback(env.STATS);
+      if (request.method === "PATCH") {
+        const patch = validateFeedbackPatch(await body(request, 16 * 1024));
+        return jsonResponse(
+          await feedbackRepo.update(id, patch, new Date().toISOString()),
+          200,
+          { "Cache-Control": "no-store" },
+        );
+      }
+      if (request.method === "DELETE") {
+        await feedbackRepo.remove(id);
+        return jsonResponse({ deleted: true, id }, 200, {
+          "Cache-Control": "no-store",
+        });
+      }
+      return jsonError(405, "method_not_allowed");
     }
     if (
       ["/api/admin/stats", "/api/admin/stats/export"].includes(path) &&

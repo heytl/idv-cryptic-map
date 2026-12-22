@@ -1,5 +1,7 @@
 import "./styles/fonts.css";
 import "./styles/main.css";
+import { captureInitialUserSignal } from "./composables/useChangelog";
+captureInitialUserSignal();
 import { createApp } from "vue";
 import App from "./App.vue";
 import { router } from "./router";

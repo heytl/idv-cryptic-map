@@ -1,5 +1,18 @@
 import type {
+  AdminChangelogItem,
+  AdminChangelogListResponse,
+  AdminFeedbackItem,
+  AdminFeedbackListResponse,
+  ChangelogStatus,
+  ChangelogTag,
+  FeedbackCategory,
+  FeedbackClientMeta,
+  FeedbackContext,
+  FeedbackStatus,
+  FeedbackSubmissionReceipt,
+  FeedbackSummary,
   MapConfigV4,
+  PublicChangelogResponse,
   StatsQuery,
   StatsReport,
   VisitEvent,
@@ -35,4 +48,69 @@ export interface AdminIdentity {
 }
 export interface AdminAuth {
   authenticate(request: Request): Promise<AdminIdentity | null>;
+}
+
+export interface ValidatedChangelogRecord {
+  version: string;
+  tag: ChangelogTag;
+  title: string;
+  summary: string;
+  content: string;
+  status: ChangelogStatus;
+  notifyPopup: boolean;
+  publishedAt: string | null;
+}
+
+export interface AdminChangelogQuery {
+  status?: ChangelogStatus;
+  notifyPopup?: boolean;
+  search?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface ChangelogRepository {
+  revision(): Promise<number>;
+  listPublic(limit: number, offset: number): Promise<PublicChangelogResponse>;
+  listAdmin(query: AdminChangelogQuery): Promise<AdminChangelogListResponse>;
+  create(input: ValidatedChangelogRecord, now: string): Promise<AdminChangelogItem>;
+  update(id: number, input: ValidatedChangelogRecord, now: string): Promise<AdminChangelogItem>;
+  publish(id: number, options: { notifyPopup?: boolean; publishedAt?: string }, now: string): Promise<AdminChangelogItem>;
+  unpublish(id: number, now: string): Promise<AdminChangelogItem>;
+  remove(id: number): Promise<void>;
+  seedLegacy(items: ValidatedChangelogRecord[], now: string): Promise<{ imported: number }>;
+}
+
+export interface ValidatedFeedbackRecord {
+  category: FeedbackCategory;
+  content: string;
+  contact: string;
+  gameMapId: string | null;
+  layoutId: number | null;
+  mode: string | null;
+  pageType: FeedbackContext["pageType"];
+  context: FeedbackContext;
+  clientMeta: FeedbackClientMeta;
+  contentHash: string;
+  clientTokenHash: string;
+  ipHash: string;
+}
+
+export interface AdminFeedbackQuery {
+  status?: FeedbackStatus;
+  category?: FeedbackCategory;
+  gameMapId?: string;
+  search?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface FeedbackRepository {
+  getOrCreateDailySalt(day: string): Promise<string>;
+  submit(record: ValidatedFeedbackRecord, now: Date): Promise<FeedbackSubmissionReceipt>;
+  summary(): Promise<FeedbackSummary>;
+  list(query: AdminFeedbackQuery): Promise<AdminFeedbackListResponse>;
+  update(id: number, patch: { status?: FeedbackStatus; adminNote?: string }, now: string): Promise<AdminFeedbackItem>;
+  remove(id: number): Promise<void>;
+  prune(before: string, saltDayBefore: string): Promise<void>;
 }
