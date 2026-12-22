@@ -53,9 +53,14 @@ const canSubmit = computed(
   () =>
     !submitting.value &&
     cooldownSeconds.value <= 0 &&
-    trimmedLength.value >= FEEDBACK_CONTENT_MIN &&
+    trimmedLength.value > 0 &&
     trimmedLength.value <= FEEDBACK_CONTENT_MAX,
 );
+
+function syncContent(event: Event) {
+  const target = event.target as HTMLTextAreaElement | null;
+  if (target) content.value = target.value;
+}
 
 function stopCooldownTimer() {
   if (cooldownTimer !== null) {
@@ -362,7 +367,16 @@ onBeforeUnmount(() => {
             :maxlength="FEEDBACK_CONTENT_MAX"
             :placeholder="placeholder"
             required
+            @input="syncContent"
+            @change="syncContent"
           ></textarea>
+          <p
+            v-if="trimmedLength > 0 && trimmedLength < FEEDBACK_CONTENT_MIN"
+            class="field-hint"
+            role="status"
+          >
+            还需输入 {{ FEEDBACK_CONTENT_MIN - trimmedLength }} 个字（至少 {{ FEEDBACK_CONTENT_MIN }} 个字）
+          </p>
         </div>
 
         <div class="field-group">
@@ -552,6 +566,12 @@ onBeforeUnmount(() => {
 }
 .char-counter.over {
   color: #e06c65;
+}
+.field-hint {
+  margin: 0;
+  color: #e0a94f;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .category-pills {
   display: flex;
