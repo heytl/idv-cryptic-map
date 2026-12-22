@@ -59,7 +59,9 @@ const canSubmit = computed(
 
 function syncContent(event: Event) {
   const target = event.target as HTMLTextAreaElement | null;
-  if (target) content.value = target.value;
+  if (!target) return;
+  content.value = target.value;
+  if (errorMsg.value) errorMsg.value = "";
 }
 
 function stopCooldownTimer() {
