@@ -96,6 +96,14 @@ const statusSelectOptions = FEEDBACK_STATUSES.map((value) => ({
   value,
 }));
 
+const statusFilterOptions = computed(() => [
+  { label: `全部（${totalAll.value}）`, value: "" },
+  { label: `待处理（${openCount.value}）`, value: "open" },
+  { label: `处理中（${inProgressCount.value}）`, value: "in_progress" },
+  { label: "已解决", value: "resolved" },
+  { label: "已忽略", value: "ignored" },
+]);
+
 function statusTagType(
   status: FeedbackStatus,
 ): "error" | "warning" | "success" | "default" {
@@ -345,6 +353,7 @@ onMounted(() => {
   <div class="admin-page feedback-manager">
     <div class="feedback-summary-bar">
       <n-radio-group
+        v-if="!narrow"
         v-model:value="statusFilter"
         size="small"
         @update:value="loadList(true)"
@@ -355,6 +364,14 @@ onMounted(() => {
         <n-radio-button value="resolved">已解决</n-radio-button>
         <n-radio-button value="ignored">已忽略</n-radio-button>
       </n-radio-group>
+      <n-select
+        v-else
+        v-model:value="statusFilter"
+        class="feedback-status-select"
+        :options="statusFilterOptions"
+        aria-label="筛选状态"
+        @update:value="loadList(true)"
+      />
 
       <div class="feedback-filter-controls">
         <n-select
@@ -421,7 +438,7 @@ onMounted(() => {
               <span class="muted">{{ formatUpdatedAt(item.createdAt) }}</span>
             </div>
             <p class="mobile-fb-content">{{ item.content }}</p>
-            <p class="muted" style="margin: 0 0 10px; font-size: 12px">
+            <p class="muted mobile-fb-context" style="margin: 0 0 10px; font-size: 12px">
               {{ contextLabel(item) }}
             </p>
             <n-space :size="8" wrap>
@@ -628,6 +645,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.feedback-manager {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
 .feedback-summary-bar {
   display: flex;
   align-items: center;
@@ -644,7 +665,9 @@ onMounted(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
+  min-width: 0;
 }
+.feedback-status-select { width: 100%; }
 .pagination-row {
   display: flex;
   justify-content: flex-end;
@@ -665,6 +688,7 @@ onMounted(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.mobile-fb-context { overflow-wrap: anywhere; }
 .fb-detail-stack {
   display: flex;
   flex-direction: column;
@@ -684,6 +708,7 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
 }
+.contact-row strong, .fb-detail-stack code { overflow-wrap: anywhere; word-break: break-word; }
 .ua-text {
   font-size: 12px;
   color: var(--muted);
@@ -707,5 +732,12 @@ onMounted(() => {
   justify-content: space-between;
   gap: 10px;
   margin-top: 4px;
+}
+@media (max-width: 719px) {
+  .feedback-summary-bar { min-width: 0; }
+  .feedback-filter-controls { width: 100%; }
+  .feedback-filter-controls > * { max-width: 100%; }
+  .card-list, .card-list > *, .fb-detail-stack, .fb-detail-stack > * { min-width: 0; }
+  .handle-actions { flex-wrap: wrap; }
 }
 </style>
