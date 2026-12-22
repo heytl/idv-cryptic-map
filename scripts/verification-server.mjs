@@ -2,7 +2,7 @@
 // 引用的图片均来自测试夹具。
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { resolve, extname, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -79,10 +79,10 @@ const kv = new Map(
     : [["config:v" + config.schemaVersion + ":current", JSON.stringify(config)]],
 );
 const db = new DatabaseSync(":memory:");
-db.exec(
-  readFileSync(resolve(root, "workers/migrations/0001_statistics.sql"), "utf8"),
-);
-db.exec(readFileSync(resolve(root, "workers/migrations/0002_visit_client.sql"), "utf8"));
+const migrations = resolve(root, "workers/migrations");
+for (const name of readdirSync(migrations).filter((file) => file.endsWith(".sql")).sort()) {
+  db.exec(readFileSync(resolve(migrations, name), "utf8"));
+}
 // Give the local admin demo a useful analytics preview without implying that
 // these synthetic visits came from the production site. TEST_EMPTY keeps the
 // intentionally empty fixture available for manual empty-state checks.
