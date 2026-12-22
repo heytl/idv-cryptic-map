@@ -11,6 +11,7 @@ function navigationAssets(): Plugin {
     apply: "build",
     generateBundle() {
       const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+      this.emitFile({ type: "asset", fileName: "assets/font-shards/OFL.txt", source: read("src/assets/font-shards/OFL.txt") });
       this.emitFile({ type: "asset", fileName: "sw-update.js", source: read("sw-update.js").replace(
         "// document-paths", `const retiredPath = ${retiredPath};\nconst appendixPath = ${appendixPath};\nconst shortLayoutPath = ${shortLayoutPath};`,
       ) });
@@ -56,11 +57,16 @@ export default defineConfig({
         importScripts: ["/sw-update.js"],
         // 预缓存应用壳和图标；地图图片按需缓存或通过离线包主动下载。
         globPatterns: ["**/*.{js,css,html,woff2,png,ico}", "icons/*.webp"],
-        globIgnores: ["registerSW.js", "sw-update.js", "404.html", "admin/**"],
+        globIgnores: ["registerSW.js", "sw-update.js", "404.html", "admin/**", "assets/font-shards/**"],
         // HTML must reach the network before falling back to an offline copy.
         // Navigation is handled network-first by sw-update.js for pathname routes.
         navigateFallback: null,
         runtimeCaching: [
+          {
+            urlPattern: /\/font-shards\/[\w-]+\.woff2$/,
+            handler: "CacheFirst",
+            options: { cacheName: "font-shards-v1", expiration: { maxEntries: 101, maxAgeSeconds: 31536000 } },
+          },
           {
             // 地图大图：访问过才缓存（URL 带内容哈希，天然 immutable，CacheFirst 安全）
             urlPattern: /\/assets\/(?!t-).*\.webp$/,
@@ -132,6 +138,7 @@ export default defineConfig({
         // 入口缩略图加 t- 前缀以便 PWA precache 与大图区分
         assetFileNames: (info) => {
           const original = info.originalFileNames?.[0] ?? "";
+          if (original.includes("font-shards/")) return "assets/font-shards/[hash][extname]";
           return original.includes("entry-thumb")
             ? "assets/t-[hash][extname]"
             : "assets/[hash][extname]";

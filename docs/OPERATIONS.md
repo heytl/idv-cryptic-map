@@ -19,7 +19,7 @@
 - [ ] 四张图入 `assets/maps/{entry,floor1,floor2,full}/<逻辑名>.webp`（缩略图不用管，构建自动生成）
 - [ ] `src/data/maps.json` 增加记录：`id` 取 max+1 且**永不复用**；「（新）」等后缀只写 `displayName`，`name` 保持与文件名一致
 - [ ] 更新根级 `updatedAt`（页脚展示）
-- [ ] `pnpm test`——缺图、数据错误、**地图名出现子集字体没有的新字**都会在这里红；缺字则先跑 `node apps/web/scripts/subset-fonts.mjs` 再测
+- [ ] `pnpm test` 检查数据与功能；Web 字体补充分片按显示字符自动加载，超出字体覆盖范围时由设备字体回退
 - [ ] push 后在 PR 预览 URL 上抽查新地图
 
 **说明**：上面的新增地图 checklist 是日常操作模板，不是当前项目待办。项目级未完成事项统一记录在本节和 [MAP-V2.md §19](MAP-V2.md#19-正式上线准备与后续事项)。不需要任何 `?v=` 版本号，也不需要通知用户清缓存——部署完成后普通刷新即生效。

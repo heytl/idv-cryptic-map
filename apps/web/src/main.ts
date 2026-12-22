@@ -1,3 +1,4 @@
+import "./styles/font-shards.css";
 import "./styles/fonts.css";
 import "./styles/main.css";
 import { captureInitialUserSignal } from "./composables/useChangelog";
