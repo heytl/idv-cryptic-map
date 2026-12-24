@@ -70,6 +70,13 @@ test('server authentication, SQLite migrations, media, backups, conflicts and re
   };
   try {
     await start();
+    const documentHeaders = { Accept: 'text/html' };
+    const home = await call('/', { headers: documentHeaders });
+    assert.equal(home.status, 200);
+    assert.equal(home.headers.get('Link'), '</maps-v6.json?catalog=layouts>; rel=preload; as=fetch; crossorigin=anonymous');
+    for (const path of ['/about', '/changelog', '/S999/3/25', '/healthz']) {
+      assert.equal((await call(path, { headers: documentHeaders })).headers.get('Link'), null, path);
+    }
     assert.equal((await fetch(base + '/api/admin/v4/maps')).status, 401);
     assert.equal((await fetch(base + '/admin/', { redirect: 'manual' })).status, 303);
     assert.match(await (await fetch(base + '/admin/')).text(), /登录工作台/);

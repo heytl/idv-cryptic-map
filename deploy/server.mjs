@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve, sep, extname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createAuth } from './auth.mjs';
+import { isDocumentRequest, shortLayoutPath } from './static-assets.mjs';
 import { Readable } from 'node:stream';
 import worker from '../dist/worker.mjs';
 
@@ -214,6 +215,11 @@ const server = createServer((req, res) => {
     const response = await worker.fetch(request, { ...env, TELEMETRY_ORIGIN: origin });
     const responseHeaders = new Headers(response.headers);
     responseHeaders.set('X-Content-Type-Options', 'nosniff');
+    if (response.status === 200 && isDocumentRequest(req.method, headers.get('Accept') || '') &&
+        (url.pathname === '/' || url.pathname === '/index.html' || shortLayoutPath.test(url.pathname))) {
+      // 目录和攻略都要等公开配置。让浏览器把它与入口脚本、样式并行加载。
+      responseHeaders.append('Link', '</maps-v6.json?catalog=layouts>; rel=preload; as=fetch; crossorigin=anonymous');
+    }
     if (admin) {
       responseHeaders.set('Cache-Control', 'no-store');
       responseHeaders.set('X-Frame-Options', 'DENY');
